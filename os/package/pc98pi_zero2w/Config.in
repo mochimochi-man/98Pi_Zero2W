@@ -1,0 +1,10 @@
+config BR2_PACKAGE_PC98PI_ZERO2W
+	bool "98Pi Zero2W"
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_LIBDRM
+	help
+	  The PC-9801 machine (core/, pal/, app/ of this tree).
+
+config BR2_PACKAGE_PC98PI_ZERO2W_LOG
+	bool "98Pi Zero2W: diagnostic messages (development)"
+	depends on BR2_PACKAGE_PC98PI_ZERO2W

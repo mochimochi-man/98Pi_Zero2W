@@ -1,0 +1,11 @@
+#!/bin/sh
+# the Bluetooth pairings: the root file system is in RAM, so they are kept on the card (98Pi_Zero2W/bluetooth.tar) and
+# put back before bluetoothd starts. bt-save writes them after a pairing.
+case "$1" in
+start)
+	if [ -f /sd/98Pi_Zero2W/bluetooth.tar ]; then
+		mkdir -p /var/lib
+		tar xf /sd/98Pi_Zero2W/bluetooth.tar -C /var/lib 2>/dev/null
+	fi
+	;;
+esac

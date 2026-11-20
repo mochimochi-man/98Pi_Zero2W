@@ -1,0 +1,12 @@
+#!/bin/sh
+# the SD card's FAT partition
+case "$1" in
+start)
+	n=0
+	while [ ! -b /dev/mmcblk0p1 ] && [ $n -lt 50 ]; do n=$((n + 1)); usleep 100000; done
+	mount -t vfat -o rw,noatime,utf8,codepage=932,flush /dev/mmcblk0p1 /sd
+	;;
+stop)
+	umount /sd
+	;;
+esac

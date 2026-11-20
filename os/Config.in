@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_PC98PI_ZERO2W_PATH/package/pc98pi_zero2w/Config.in"

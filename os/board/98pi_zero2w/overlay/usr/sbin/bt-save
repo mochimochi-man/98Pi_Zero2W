@@ -1,0 +1,5 @@
+#!/bin/sh
+# keep the Bluetooth pairings on the card (S35btkeys puts them back at start-up)
+[ -d /var/lib/bluetooth ] || exit 0
+mkdir -p /sd/98Pi_Zero2W
+tar cf /sd/98Pi_Zero2W/bluetooth.tar.new -C /var/lib bluetooth && mv /sd/98Pi_Zero2W/bluetooth.tar.new /sd/98Pi_Zero2W/bluetooth.tar && sync

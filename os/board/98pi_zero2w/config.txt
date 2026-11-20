@@ -1,0 +1,18 @@
+# 98Pi Zero2W
+start_file=start.elf
+fixup_file=fixup.dat
+kernel=Image
+initramfs rootfs.cpio.gz followkernel
+arm_64bit=1
+disable_overscan=1
+disable_splash=1
+boot_delay=0
+gpu_mem=64
+# no analogue sound device (this line before the overlays: after one it would be that overlay's parameter)
+dtparam=audio=off
+# picture and sound through HDMI (KMS); 64 MB for its buffers instead of the default 256 MB
+dtoverlay=vc4-kms-v3d,cma-64
+# the USB port: host (keyboard) or device (reader mode), switched by the program
+dtoverlay=dwc2,dr_mode=otg
+# development: a console on GPIO14/15 (mini UART; the PL011 stays with Bluetooth)
+enable_uart=1

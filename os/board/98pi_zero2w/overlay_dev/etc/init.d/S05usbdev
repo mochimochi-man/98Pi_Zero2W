@@ -1,0 +1,36 @@
+#!/bin/sh
+# development only: when the USB port is plugged into a PC, show up as a serial port (console) and a network
+# adapter (192.168.98.1, the PC gets 192.168.98.2 by DHCP; ssh root with no password). Not in a release.
+# Runs before udev and the modules (everything it needs is built into the kernel), and starts a second ssh server
+# on port 2222 right here: the way in must not depend on anything that starts later.
+G=/sys/kernel/config/usb_gadget/dev
+case "$1" in
+start)
+	mount -t configfs none /sys/kernel/config 2>/dev/null
+	mkdir -p $G || exit 0
+	echo 0x1d6b > $G/idVendor
+	echo 0x0104 > $G/idProduct
+	echo 0x0200 > $G/bcdUSB
+	echo 0xEF > $G/bDeviceClass
+	echo 0x02 > $G/bDeviceSubClass
+	echo 0x01 > $G/bDeviceProtocol
+	mkdir -p $G/strings/0x409 $G/configs/c.1/strings/0x409
+	echo 98PiZ2W0001 > $G/strings/0x409/serialnumber
+	echo "98Pi Zero2W" > $G/strings/0x409/manufacturer
+	echo "98Pi Zero2W development" > $G/strings/0x409/product
+	echo "ncm+acm" > $G/configs/c.1/strings/0x409/configuration
+	mkdir -p $G/functions/ncm.usb0 $G/functions/acm.GS0
+	ln -s $G/functions/ncm.usb0 $G/configs/c.1/
+	ln -s $G/functions/acm.GS0 $G/configs/c.1/
+	ls /sys/class/udc | head -n 1 > $G/UDC
+	ifconfig usb0 192.168.98.1 netmask 255.255.255.0 up
+	mkdir -p /var/lib/misc
+	touch /var/lib/misc/udhcpd.leases
+	udhcpd /etc/udhcpd-usb0.conf
+	mkdir -p /etc/dropbear
+	/usr/sbin/dropbear -B -R -p 2222 -P /var/run/dropbear-2222.pid
+	;;
+stop)
+	echo "" > $G/UDC
+	;;
+esac
