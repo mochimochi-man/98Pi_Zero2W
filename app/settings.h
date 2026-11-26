@@ -7,7 +7,8 @@
  *   clkbase8   1 = the 8 MHz machine          multiple   CPU clock multiple
  *   scaler     picture size                   line200    200-line graphics: 0 dark, 1 doubled, 2 interpolated
  *   soundfx    0 Original, 2 Hall, 3 Synthesizer, 4 Orchestra
- *   volume     0-100                          lamps      drive lamps */
+ *   volume     0-100                          lamps      drive lamps
+ *   mousespeed the machine's mouse: movement times 0 0.25, 1 0.5, 2 0.75, 3 1, 4 1.5 */
 #ifndef SETTINGS_H
 #define SETTINGS_H
 

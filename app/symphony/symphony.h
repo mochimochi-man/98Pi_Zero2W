@@ -16,6 +16,8 @@ extern "C" {
 /* the recordings: <path> is SYMPHONY.BNK. 0 = they are there (they are read in on a thread of their own) */
 int	symphony_open(const char *path, int out_rate);
 int	symphony_available(void);
+/* the recordings let go of (the card can then be unmounted); only with nothing rendering */
+void	symphony_close(void);
 void	symphony_reset(void);			/* silence, and what the chips wrote so far forgotten */
 /* `frames` stereo frames at the output rate, added to out_lr (saturating). volume: percent */
 void	symphony_render(int16_t *out_lr, int frames, int volume);

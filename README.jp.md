@@ -62,12 +62,22 @@ PC の USB ディスクとして読み書きできます。PC 側で取り出す
 
 CD イメージ（`.ISO` または `.CUE`）を CD-ROM ドライブに指定できます。
 
+### 実フロッピードライブ（98FDD pHAT）
+
+98FDD pHAT 基板を 40 ピンに重ねると、34 ピンでつないだ実ドライブ（2 台まで）を FDD1 / FDD2 として使えます。
+基板が見つかると、FDD のイメージ選択の一覧に **物理FDD1 / 物理FDD2** が出ます。読み書き・フォーマットとも実ディスクに対して行います。
+
+- ドライブの電源は外部から取ってください（GND は Pi と共通）。
+- 2 台つなぐときは 2 台用のストレートケーブルを使い、ドライブ側のジャンパを別々の番号（DS0 と DS1 など）にしてください。
+- **ツール → FDDリンク** で、実ドライブを PC（Windows）のエミュレータから使えます。PC 側では `win/fddlink/98pi_fddlink.exe` を動かします。
+  エミュレータへの組み込み方は `win/fddlink/PROTOCOL.md` にあります。
+
 ---
 
 ## 2. 実行環境の作り方
 
 1. microSD カードを FAT32 でフォーマットします（パーティションは 1 つ）。
-2. [Releases](https://github.com/mochimochi-man/98Pi_Zero2W/releases) の `98Pi_Zero2W-1.3.0-sd.zip` を、カードのルートにそのまま展開します。
+2. [Releases](https://github.com/mochimochi-man/98Pi_Zero2W/releases) の `98Pi_Zero2W-1.3.5-sd.zip` を、カードのルートにそのまま展開します。
 3. ディスクイメージ（`.NFD` `.D88` `.HDM` `.NHD` `.HDI` など）を、カードの `98Pi_Zero2W/` フォルダに入れます。
 
 `98Pi_Zero2W/HDD.NHD` があれば、最初の起動でそれを HDD として使います。
@@ -95,7 +105,7 @@ Linux（WSL を含む）で Buildroot 2026.02.3 を使います。
 ```sh
 tar xf buildroot-2026.02.3.tar.xz
 cd buildroot-2026.02.3
-make O=$HOME/98pi_out BR2_EXTERNAL=/path/to/98Pi_Zero2W_1.3.0/os 98pi_zero2w_release_defconfig
+make O=$HOME/98pi_out BR2_EXTERNAL=/path/to/98Pi_Zero2W_1.3.5/os 98pi_zero2w_release_defconfig
 make O=$HOME/98pi_out
 ```
 
@@ -123,7 +133,7 @@ cmake -S . -B build && cmake --build build && (cd build && ctest)
 内蔵の互換簡易 BIOS を含む本プログラム固有のライセンスは **MIT ライセンス**です。
 
 ただし、SD カード一式には Linux など、GPL を含むそれぞれのライセンスのソフトウェアが入っています。
-それらのソースコードは [Releases](https://github.com/mochimochi-man/98Pi_Zero2W/releases) の `98Pi_Zero2W-1.3.0-os-sources.zip` にあります。
+それらのソースコードは [Releases](https://github.com/mochimochi-man/98Pi_Zero2W/releases) の `98Pi_Zero2W-1.3.5-os-sources.zip` にあります。
 詳細は **[LICENSE.jp.md](LICENSE.jp.md)**（日本語）または
 **[LICENSE.md](LICENSE.md)**（英語・正式版）を参照してください。
 

@@ -21,6 +21,8 @@
 #include "media/drives.h"
 #include "pal.h"
 #include "cpu/fast16.h"
+#include "fdd/fdd_phys.h"
+#include "fdd/fdd_hw.h"
 
 #define FM_RATE		22050
 #define FM_BLOCK_MS	20
@@ -44,6 +46,23 @@ static UINT64 now_us(void)
 UINT32 host_ms(void)
 {
 	return (UINT32)(now_us() / 1000);
+}
+
+/* what the simulated drives (--physsim) ask of the board layer; here, so that pal/sys.c (its own host_ms) stays out */
+void pal_sleep_us(UINT64 us)
+{
+	struct timespec t;
+
+	t.tv_sec = (time_t)(us / 1000000u);
+	t.tv_nsec = (long)(us % 1000000u) * 1000;
+	nanosleep(&t, NULL);
+}
+
+void pal_thread_setup(pthread_t t, int cpu, int fifo_prio)
+{
+	(void)t;
+	(void)cpu;
+	(void)fifo_prio;
 }
 
 int host_date(HostDate *d)
@@ -135,6 +154,7 @@ static int usage(void)
 	fputs("pc98run [options]\n"
 	      "  --root DIR     the folder the images are in (default .)\n"
 	      "  --hdd NAME     hard disk image      --fd0 NAME / --fd1 NAME  floppy images\n"
+	      "  --physsim NAME a simulated real drive (98FDD pHAT) holding this raw image, in FDD1\n"
 	      "  --cd NAME      CD-ROM image         --bios NAME  BIOS ROM (default: built in)\n"
 	      "  --font NAME    font ROM (default: built in)\n"
 	      "  --frames N     frames to run (default 600)\n"
@@ -155,7 +175,7 @@ typedef struct {
 
 int main(int argc, char **argv)
 {
-	const char *root = ".", *hdd = "", *fd[2] = { "", "" }, *cd = "", *font = "", *ppm = NULL, *pcmname = NULL;
+	const char *root = ".", *hdd = "", *fd[2] = { "", "" }, *cd = "", *font = "", *ppm = NULL, *pcmname = NULL, *physsim = NULL;
 	int frames = 600, mul = 3, cpu = 2, draw = 2, i, total, nkeys = 0, blk;
 	KeyEv keys[64];
 	FILE *pcmf = NULL, *cpuhf = NULL;
@@ -173,6 +193,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--hdd")) hdd = v;
 		else if (!strcmp(a, "--fd0")) fd[0] = v;
 		else if (!strcmp(a, "--fd1")) fd[1] = v;
+		else if (!strcmp(a, "--physsim")) physsim = v;
 		else if (!strcmp(a, "--cd")) cd = v;
 		else if (!strcmp(a, "--bios")) snprintf(g_bios_file, sizeof(g_bios_file), "%s", v);
 		else if (!strcmp(a, "--font")) font = v;
@@ -243,6 +264,15 @@ int main(int argc, char **argv)
 			}
 		}
 	}
+	if (physsim) {
+		if (fdd_hw_sim_insert(0, physsim, 0) != 0 || !fdd_phys_init(1)) {
+			fprintf(stderr, "pc98run: cannot simulate a drive with %s\n", physsim);
+			return 1;
+		}
+		fdd_phys_wait_probe();
+		fdd_phys_mount(0, 1);
+		fdd_phys_started();
+	}
 	machine_sync_switches();
 	if (pcmname) {
 		pcmf = fopen(pcmname, "wb");
@@ -267,6 +297,9 @@ int main(int argc, char **argv)
 			}
 		}
 		machine_frame((draw > 0 && (total % draw) == 0) ? TRUE : FALSE);
+		if (physsim) {
+			fdd_phys_tick();
+		}
 
 		hz = g_mach.cpu_clock;
 		cyc = (UINT32)(g_cpu.clocks_done + g_cpu.slice_len - g_cpu.slice_left);

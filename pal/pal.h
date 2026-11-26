@@ -55,11 +55,16 @@ int	pal_input_pop(UINT *nkey, int *down);		/* the next key for the machine */
 int	pal_input_menu_request(void);
 void	pal_input_pointer(int *dx, int *dy, int *buttons, int *wheel, int *presses);	/* the mouse since the last call */
 void	pal_input_flush(void);				/* forget what was typed and what is held */
+void	pal_input_set_mouse_speed(int percent);		/* the machine's mouse: that percent of the host mouse's movement */
+int	pal_input_keyboards(char (*addr)[18], int max);	/* keyboards there now (USB or Bluetooth), the Bluetooth address of each */
 
 /* bt.c: Bluetooth through bluetoothctl */
 int	pal_bt_list(void *out, int max, int scan);	/* BtDevice[] (app/ui/menu.h) */
 int	pal_bt_pair(const char *addr);
 void	pal_bt_remove(const char *addr);
+/* the first minute after start: a keyboard or mouse waiting to be paired is paired without the settings window */
+void	pal_bt_auto_start(void);
+void	pal_bt_auto_stop(void);				/* before the program ends or runs again */
 
 /* audio_alsa.c */
 int	pal_audio_open(UINT rate, UINT block_frames);	/* 0 ok */

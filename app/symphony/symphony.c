@@ -28,6 +28,8 @@ static int s_qn;
 static float s_per;				/* output frames to a record */
 static float s_left;				/* output frames of the present record still to render */
 static int s_ready, s_rate = 48000;
+static pthread_t s_preload;
+static int s_preloading;			/* s_preload is to be joined */
 static float s_bus_mem[SYM_SEATS][CHUNK];
 static float s_out[2 * CHUNK];
 static FILE *s_dump;				/* debugging (PC98_SYM_DUMP=file): the records as they come, to be played again */
@@ -41,9 +43,6 @@ static void *preload(void *arg)
 
 int symphony_open(const char *path, int out_rate)
 {
-	pthread_t t;
-	pthread_attr_t a;
-
 	if (s_ready) {
 		return 0;
 	}
@@ -53,11 +52,7 @@ int symphony_open(const char *path, int out_rate)
 	s_rate = out_rate > 0 ? out_rate : 48000;
 	sym_sampler_init((float)s_rate);
 	sym_hall_init((float)s_rate);
-	pthread_attr_init(&a);
-	pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-	if (pthread_create(&t, &a, preload, NULL) != 0) {
-	}
-	pthread_attr_destroy(&a);
+	s_preloading = pthread_create(&s_preload, NULL, preload, NULL) == 0;
 	s_ready = 1;
 	if (getenv("PC98_SYM_DUMP") != NULL) {
 		s_dump = fopen(getenv("PC98_SYM_DUMP"), "wb");
@@ -69,6 +64,20 @@ int symphony_open(const char *path, int out_rate)
 int symphony_available(void)
 {
 	return s_ready;
+}
+
+void symphony_close(void)
+{
+	if (s_preloading) {				/* it reads the recordings: they stay until it is done */
+		pthread_join(s_preload, NULL);
+		s_preloading = 0;
+	}
+	if (s_dump) {
+		fclose(s_dump);
+		s_dump = NULL;
+	}
+	s_ready = 0;
+	sym_bank_close();
 }
 
 void symphony_reset(void)

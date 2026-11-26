@@ -63,7 +63,6 @@ extern Gdc g_ggdc;		/* graphics, the slave */
 #define GDC_FIG(g, i)	((UINT)(g)->figs[1 + 2 * (i)] | (((UINT)(g)->figs[2 + 2 * (i)] & 0x3f) << 8))	/* 0 DC 1 D 2 D2 3 D1 4 DM */
 #define GDC_SAD(g, p)	((UINT32)(g)->pram[(p) * 4] | ((UINT32)(g)->pram[(p) * 4 + 1] << 8) | (((UINT32)(g)->pram[(p) * 4 + 2] & 3) << 16))
 #define GDC_LEN(g, p)	(((UINT)(g)->pram[(p) * 4 + 2] >> 4) | (((UINT)(g)->pram[(p) * 4 + 3] & 0x3f) << 4))
-#define GDC_WD(g, p)	(((g)->pram[(p) * 4 + 3] >> 6) & 1)
 
 /* ======================================================================== display control */
 

@@ -1,6 +1,14 @@
 98Pi Zero2W
 
+1.3.5   2026-11-26
+
+  - The GDC's IM bit is now ignored.
+  - Added a mouse speed setting.
+  - Added CPU clock multipliers.
+  - Fixed the SD card reader mode sometimes not starting.
+  - Fixed a bug where a Bluetooth keyboard was not recognized.
 
 1.3.0   2026-11-19
 
   - First release for the Raspberry Pi Zero 2 W.
+

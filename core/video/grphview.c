@@ -5,8 +5,8 @@
  * (B | R << 1 | G << 2 | E << 3).
  *
  * The graphics GDC shows 2 partitions (PRAM: start word, number of rasters); a display address is shown on LR + 1
- * rasters (CCHAR, 2 on the 200-line screen) and the next line starts PITCH words further on - PITCH bytes with the
- * wide display bit (WD) set.  Addresses wrap inside the 32 KB plane.
+ * rasters (CCHAR, 2 on the 200-line screen) and the next line starts PITCH words further on.  The image bit (IM,
+ * PRAM byte 3/7 bit 6), which programs set with the GDC at 5 MHz, does not change the pitch.  Addresses wrap inside the 32 KB plane.
  * In the monochrome mode a lit dot (its colour is not black) takes the colour of the text cell above it. */
 #include <compiler.h>
 #include <cpulink.h>
@@ -179,7 +179,7 @@ void grphview_draw(UINT page, int all)
 	while (y < g_geom.g_lines) {
 		UINT32 addr = (GDC_SAD(&g_ggdc, part & 1) << 1) & 0x7fff;
 		UINT len = GDC_LEN(&g_ggdc, part & 1);
-		const UINT pitch = GDC_WD(&g_ggdc, part & 1) ? (g_ggdc.pitch & 0xfe) : (g_ggdc.pitch * 2u);
+		const UINT pitch = g_ggdc.pitch * 2u;
 		UINT r = 0;
 		int changed = 0;
 

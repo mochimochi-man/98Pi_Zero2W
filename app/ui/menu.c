@@ -28,6 +28,7 @@
 #include "../symphony/symphony.h"
 #include "../settings.h"
 #include "../fdd_ext.h"
+#include "../fdd/fdd_phys.h"
 #include "gfx.h"
 #include "menu.h"
 
@@ -124,7 +125,7 @@ static struct {
 } U;
 
 enum { A_NONE, A_CHOOSE_IMAGE, A_EJECT, A_NEW_DISK, A_CHOOSE_ROM, A_SCREENSHOT, A_STATE, A_BT_ADD, A_BT_REMOVE, A_RESET, A_POWEROFF,
-       A_USB_SD, A_USB_IMAGE };
+       A_USB_SD, A_USB_IMAGE, A_FDD_LINK };
 
 int g_menu_usb_drive = 2;
 static int drive_pick_layer(void *ctx);
@@ -902,6 +903,17 @@ static char *drive_path(int d)
 	return (d == DRV_HDD) ? g_settings.hdd_image[0] : (d == DRV_CD) ? g_settings.cd_image : g_settings.fdd_image[d];
 }
 
+/* what a drive holds, as shown: the image's name, or a real drive */
+static const char *disk_label(const char *path)
+{
+	const int p = fdd_phys_is(path);
+
+	if (p) {
+		return (p == 1) ? TR("Physical FDD1", "物理FDD1") : TR("Physical FDD2", "物理FDD2");
+	}
+	return (path[0] == '/') ? path + 1 : path;
+}
+
 static int image_match(const char *name, int drive)
 {
 	static const char *const fd[] = { "nfd", "d88", "fdi", "fdd", "hdm", NULL };
@@ -937,6 +949,11 @@ static void apply_image(int drive, const char *path)		/* path NULL: take it out 
 		/* the hard disk interfaces open it at the next reset */
 		pcs_copy(g_settings.hdd_image[0], path ? path : "", sizeof(g_settings.hdd_image[0]));
 	}
+	else if (path && fdd_phys_is(path)) {
+		if (!fdd_phys_mount(drive, fdd_phys_is(path))) {
+			g_settings.fdd_image[drive][0] = '\0';
+		}
+	}
 	else if (path && fdd_ext_is(path)) {
 		if (!fdd_ext_mount(drive, path)) {
 			g_settings.fdd_image[drive][0] = '\0';
@@ -958,12 +975,18 @@ static void choose_image(int drive)
 	List l;
 	char title[64], path[LIST_NAME + 2];
 	const char *here = drive_path(drive), *other = (drive == DRV_FDD1) ? drive_path(DRV_FDD2) : (drive == DRV_FDD2) ? drive_path(DRV_FDD1) : "";
-	int i;
+	int i, nphys;
 
 	memset(&l, 0, sizeof(l));
-	l.count = scan_dir(0, image_match, drive);
+	/* the real drives of the 98FDD pHAT, when it is there, before the images */
+	nphys = (drive <= DRV_FDD2) ? fdd_phys_count() : 0;
+	for (i = 0; i < nphys; i++) {
+		snprintf(s_names[i], LIST_NAME, "%s", disk_label(i ? FDD_PHYS_MARK "2" : FDD_PHYS_MARK "1"));
+	}
+	l.count = scan_dir(nphys, image_match, drive);
 	for (i = 0; i < l.count; i++) {
-		const int in_here = here[0] && !strcmp(here + 1, s_names[i]), in_other = other[0] && !strcmp(other + 1, s_names[i]);
+		const int in_here = (i < nphys) ? fdd_phys_is(here) == i + 1 : here[0] && !strcmp(here + 1, s_names[i]);
+		const int in_other = (i < nphys) ? fdd_phys_is(other) == i + 1 : other[0] && !strcmp(other + 1, s_names[i]);
 
 		snprintf(s_tags[i], sizeof(s_tags[i]), "%s", in_here ? TR("In use", "使用中") : in_other ? ((drive == DRV_FDD1) ? TR("In FDD2", "FDD2で使用中") : TR("In FDD1", "FDD1で使用中")) : "");
 		if (in_here) {
@@ -979,7 +1002,16 @@ static void choose_image(int drive)
 	l.tag = s_tags;
 	l.last_click = -1;
 	if (run_layer(list_layer, &l) == 1 && l.count) {
-		snprintf(path, sizeof(path), "/%s", s_names[l.sel]);
+		if (l.sel < nphys) {
+			if (fdd_phys_is(other) == l.sel + 1) {
+				notice(TR("That drive is in the other FDD.", "そのドライブはもう一方のFDDで使用中です。"), 1);
+				return;
+			}
+			snprintf(path, sizeof(path), "%s%d", FDD_PHYS_MARK, l.sel + 1);
+		}
+		else {
+			snprintf(path, sizeof(path), "/%s", s_names[l.sel]);
+		}
 		apply_image(drive, path);
 	}
 }
@@ -1691,7 +1723,7 @@ static BtDevice s_bt[BT_MAX];
 static int s_bt_count;
 static UINT64 s_bt_next;
 
-static const UINT8 s_ladder[] = { 1, 2, 3, 4, 5, 6, 8, 10, 12 };
+static const UINT8 s_ladder[] = { 1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24 };	/* to what the board keeps up with (75 M clocks a second at the most demanding) */
 
 static void page_disks(int x, int y, int w)
 {
@@ -1705,7 +1737,7 @@ static void page_disks(int x, int y, int w)
 		const int ry = row(drive_name(d), pending ? TR("after Reset", "リセット後") : NULL), by = ry + (P(ROW_H) - P(BTN_H)) / 2;
 		const int bx2 = x + w - P(16) - P(96), bx1 = bx2 - P(10) - P(120);
 
-		row_value(ry, x + P(210), bx1 - P(20), path[0] ? ((path[0] == '/') ? path + 1 : path) : TR("Empty", "なし"), path[0] ? C_TEXT : C_CAP);
+		row_value(ry, x + P(210), bx1 - P(20), path[0] ? disk_label(path) : TR("Empty", "なし"), path[0] ? C_TEXT : C_CAP);
 		if (button(bx1, by, P(120), P(BTN_H), TR("Choose\xe2\x80\xa6", "選択\xe2\x80\xa6"), B_PLAIN)) {
 			post(A_CHOOSE_IMAGE, d);
 		}
@@ -1725,14 +1757,16 @@ static void page_system(int x, int y, int w)
 	static const char *const cpus[3] = { "V30", "80286", "80286 + 386" }, *const fam[2] = { "10 MHz", "8 MHz" };
 	const unsigned mhz100 = (unsigned)((UINT64)g_settings.base_clock * g_settings.clock_mul / 10000u);
 	const int cw = P(430), cx = x + w - P(16) - cw;
+	const int cap = P(34);			/* the room of a note under a group */
+	const char *const later = TR("Takes effect after Reset.", "リセット後に有効になります");
 	char v[40];
 	int ry, i, at = 0, now;
 
 	heading(x, y, TR("PROCESSOR", "プロセッサ"));
 	group_begin(x, y + P(30), w, 3);
-	ry = row("CPU", (g_cpu_mode != g_cpu_mode_boot) ? TR("after Reset", "リセット後") : NULL);
+	ry = row("CPU", NULL);
 	g_cpu_mode = segment(cx, ry + (P(ROW_H) - P(BTN_H)) / 2, cw, P(BTN_H), cpus, 3, g_cpu_mode);
-	ry = row(TR("Clock Family", "クロック系列"), (g_settings.base_clock != g_mach.base_clock) ? TR("after Reset", "リセット後") : NULL);
+	ry = row(TR("Clock Family", "クロック系列"), NULL);
 	g_settings.base_clock = segment(cx, ry + (P(ROW_H) - P(BTN_H)) / 2, cw, P(BTN_H), fam, 2, g_settings.base_clock == CLK_BASE8)
 		? CLK_BASE8 : CLK_BASE5;
 	ry = row(TR("CPU Clock", "CPUクロック"), NULL);
@@ -1753,23 +1787,27 @@ static void page_system(int x, int y, int w)
 		g_settings.clock_mul = s_ladder[now];
 		U.p->set_speed(g_settings.clock_mul);
 	}
+	if (g_cpu_mode != g_cpu_mode_boot || g_settings.base_clock != g_mach.base_clock) {
+		gfx_text(&U.s, x, y + P(30) + P(ROW_H) * 3 + P(12), later, P(F_SMALL), FONT_REGULAR, C_ACCENT, w);
+	}
 
-	heading(x, y + P(30) + P(ROW_H) * 3 + P(28), TR("GRAPHICS", "グラフィック"));
-	group_begin(x, y + P(30) + P(ROW_H) * 3 + P(58), w, 1);
+	heading(x, y + P(30) + P(ROW_H) * 3 + cap + P(28), TR("GRAPHICS", "グラフィック"));
+	group_begin(x, y + P(30) + P(ROW_H) * 3 + cap + P(58), w, 1);
 	{
 		const char *const gdc[6] = { "2.5 MHz", "5 MHz", "10 MHz", "20 MHz", TR("With CPU", "CPU連動"), TR("No Wait", "ウェイトなし") };
 		const int gw = w - P(16) - P(220);
 
-		ry = row(TR("GDC Clock", "GDCクロック"), (g_settings.gdc_clock != GDC_CLK_2_5) != (s_gdc_boot != GDC_CLK_2_5) ? TR("after Reset", "リセット後") : NULL);
+		ry = row(TR("GDC Clock", "GDCクロック"), NULL);
 		g_settings.gdc_clock = (UINT8)segment(x + w - P(16) - gw, ry + (P(ROW_H) - P(BTN_H)) / 2, gw, P(BTN_H), gdc, GDC_CLK_COUNT,
 						      g_settings.gdc_clock);
 	}
-	gfx_text(&U.s, x, y + P(30) + P(ROW_H) * 4 + P(58) + P(12),
-		 TR("2.5 and 5 MHz are the machines' own.", "2.5 MHz と 5 MHz は実機と同じです。"),
-		 P(F_SMALL), FONT_REGULAR, C_CAP, w);
+	/* the speed counts at once; whether the programs are told 2.5 MHz or 5 MHz (DIP switch 2-8) only at a reset */
+	if ((g_settings.gdc_clock != GDC_CLK_2_5) != (s_gdc_boot != GDC_CLK_2_5)) {
+		gfx_text(&U.s, x, y + P(30) + P(ROW_H) * 4 + cap + P(58) + P(12), later, P(F_SMALL), FONT_REGULAR, C_ACCENT, w);
+	}
 
-	heading(x, y + P(30) + P(ROW_H) * 4 + P(58) + P(60), "ROM");
-	group_begin(x, y + P(30) + P(ROW_H) * 4 + P(58) + P(90), w, 2);
+	heading(x, y + P(30) + P(ROW_H) * 4 + cap + P(58) + P(60), "ROM");
+	group_begin(x, y + P(30) + P(ROW_H) * 4 + cap + P(58) + P(90), w, 2);
 	for (i = 0; i < 2; i++) {
 		const char *f = i ? g_font_file : g_bios_file;
 		const int bx = x + w - P(16) - P(120);
@@ -1822,6 +1860,15 @@ static void page_display(int x, int y, int w)
 	}
 	ry = row(s_lang ? "言語" : "Language", NULL);
 	s_lang = segment(cx, ry + (P(ROW_H) - P(BTN_H)) / 2, cw, P(BTN_H), lang, 2, s_lang);
+
+	heading(x, y + P(30) + P(ROW_H) * 5 + P(86), TR("MOUSE", "マウス"));
+	group_begin(x, y + P(30) + P(ROW_H) * 5 + P(116), w, 1);
+	{
+		static const char *const spd[MOUSE_SPEED_N] = { "×" "0.25", "×" "0.5", "×" "0.75", "×" "1", "×" "1.5" };
+
+		ry = row(TR("Movement", "移動量"), NULL);
+		g_mouse_speed = segment(cx, ry + (P(ROW_H) - P(BTN_H)) / 2, cw, P(BTN_H), spd, MOUSE_SPEED_N, g_mouse_speed);
+	}
 }
 
 static void page_sound(int x, int y, int w)
@@ -1904,7 +1951,7 @@ static void page_tools(int x, int y, int w)
 	}
 
 	heading(x, y + P(30) + P(ROW_H) * 2 + P(28), "USB");
-	group_begin(x, y + P(30) + P(ROW_H) * 2 + P(58), w, 2);
+	group_begin(x, y + P(30) + P(ROW_H) * 2 + P(58), w, fdd_phys_count() ? 3 : 2);
 	ry = row(TR("SD Card Reader", "SDカードリーダー"), NULL);
 	row_value(ry, x + P(260), bx - P(20), TR("The whole card as a USB disk on the PC", "カード全体をPCのUSBディスクにする"), C_CAP);
 	if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start\xe2\x80\xa6", "開始\xe2\x80\xa6"), B_PLAIN)) {
@@ -1914,6 +1961,13 @@ static void page_tools(int x, int y, int w)
 	row_value(ry, x + P(260), bx - P(20), TR("The files inside a disk image as a USB disk", "ディスクイメージの中のファイルをUSBディスクにする"), C_CAP);
 	if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start\xe2\x80\xa6", "開始\xe2\x80\xa6"), B_PLAIN)) {
 		post(A_USB_IMAGE, 0);
+	}
+	if (fdd_phys_count()) {
+		ry = row(TR("FDD Link", "FDDリンク"), NULL);
+		row_value(ry, x + P(260), bx - P(20), TR("The real floppy drives for an emulator on the PC", "実FDDをPCのエミュレータから使う"), C_CAP);
+		if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start\xe2\x80\xa6", "開始\xe2\x80\xa6"), B_PLAIN)) {
+			post(A_FDD_LINK, 0);
+		}
 	}
 }
 
@@ -2102,6 +2156,11 @@ static void do_action(int act, int arg)
 			s_result = MENU_USB_SD;
 		}
 		break;
+	case A_FDD_LINK:
+		if (confirm(TR("FDD Link?", "FDDリンクにしますか？"), TR("The machine stops and the real drives go to the PC.", "マシンを止めて、実FDDをPCにつなぎます。"), TR("Start", "開始"), 0)) {
+			s_result = MENU_FDD_LINK;
+		}
+		break;
 	case A_USB_IMAGE: {
 		const int d = run_layer(drive_pick_layer, NULL);
 
@@ -2124,6 +2183,7 @@ void menu_save_settings(void)
 	settings_set_int("clkbase8", g_settings.base_clock == CLK_BASE8);
 	settings_set_int("cpumode", g_cpu_mode);
 	settings_set_int("line200", g_line200);
+	settings_set_int("mousespeed", g_mouse_speed);
 	settings_set_int("soundfx", audio_get_fx());
 	if (U.p) {
 		settings_set_int("scaler", U.p->scale());
@@ -2160,6 +2220,7 @@ static const char *why_text(const char *why)
 		{ "The NHD header is not usable.", "NHDのヘッダーが使えません。" },
 		{ "There is no DOS volume in the image.", "イメージにDOSのボリュームがありません。" },
 		{ "The image cannot be opened.", "イメージを開けません。" },
+		{ "No floppy drive is connected.", "フロッピードライブがつながっていません。" },
 	};
 	size_t i;
 
@@ -2184,12 +2245,12 @@ static int drive_pick_layer(void *ctx)
 		 w - 2 * P(PAD));
 	for (i = 0; i < 3; i++) {
 		const char *f = (i == 2) ? (const char *)g_settings.hdd_image[0] : (const char *)g_settings.fdd_image[i];
-		const int ry = y + P(100) + i * P(ROW_H), bx = x + w - P(PAD) - P(120);
+		const int ry = y + P(100) + i * P(ROW_H), bx = x + w - P(PAD) - P(120), image = f[0] && !fdd_phys_is(f);
 
 		gfx_text(&U.s, x + P(PAD), ry + (P(ROW_H) - gfx_line_height(P(F_BODY))) / 2, names[i], P(F_BODY), FONT_REGULAR, C_TEXT, 0);
-		gfx_text(&U.s, x + P(PAD) + P(90), ry + (P(ROW_H) - gfx_line_height(P(F_BODY))) / 2, f[0] ? f + 1 : TR("Empty", "なし"), P(F_BODY),
+		gfx_text(&U.s, x + P(PAD) + P(90), ry + (P(ROW_H) - gfx_line_height(P(F_BODY))) / 2, f[0] ? disk_label(f) : TR("Empty", "なし"), P(F_BODY),
 			 FONT_REGULAR, f[0] ? C_DIM : C_CAP, bx - x - P(PAD) - P(110));
-		if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start", "開始"), f[0] ? B_PRIMARY : B_OFF) && f[0]) {
+		if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start", "開始"), image ? B_PRIMARY : B_OFF) && image) {
 			result = i + 1;
 		}
 	}
@@ -2212,7 +2273,7 @@ static int reader_layer(void *ctx)
 	const int w = P(640), h = P(250);
 	int x, y;
 
-	dialog_box(w, h, r->image ? TR("Disk Image Reader Mode", "ディスクイメージリーダーモード") : TR("SD Card Reader Mode", "SDカードリーダーモード"), &x, &y);
+	dialog_box(w, h, (r->image == 2) ? TR("FDD Link", "FDDリンク") : r->image ? TR("Disk Image Reader Mode", "ディスクイメージリーダーモード") : TR("SD Card Reader Mode", "SDカードリーダーモード"), &x, &y);
 	if (r->why) {
 		gfx_text(&U.s, x + P(PAD), y + P(76), why_text(r->why), P(F_BODY), FONT_REGULAR, C_DANGER, w - 2 * P(PAD));
 		if (button(x + w - P(PAD) - P(150), y + h - P(PAD) - P(BTN_H), P(150), P(BTN_H), TR("Back", "戻る"), B_PRIMARY) ||
@@ -2221,9 +2282,16 @@ static int reader_layer(void *ctx)
 		}
 		return 0;
 	}
-	gfx_text(&U.s, x + P(PAD), y + P(76), r->image ? TR("The files of the image are on the USB port as a disk.", "イメージの中のファイルをUSBディスクとして接続しています。") : TR("The card is on the USB port as a disk.", "カードをUSBディスクとして接続しています。"),
-		 P(F_BODY), FONT_REGULAR, C_TEXT, w - 2 * P(PAD));
-	gfx_text(&U.s, x + P(PAD), y + P(110), TR("Eject it on the PC to go back to the machine.", "PC側で取り出すとマシンに戻ります。"), P(F_BODY), FONT_REGULAR, C_DIM, w - 2 * P(PAD));
+	if (r->image == 2) {
+		gfx_text(&U.s, x + P(PAD), y + P(76), TR("The real floppy drives are on the USB port for 98pi_fddlink on the PC.", "実FDDをUSB経由でPCの98pi_fddlinkにつないでいます。"),
+			 P(F_BODY), FONT_REGULAR, C_TEXT, w - 2 * P(PAD));
+		gfx_text(&U.s, x + P(PAD), y + P(110), TR("Quit 98pi_fddlink on the PC to go back to the machine.", "PC側で98pi_fddlinkを終了するとマシンに戻ります。"), P(F_BODY), FONT_REGULAR, C_DIM, w - 2 * P(PAD));
+	}
+	else {
+		gfx_text(&U.s, x + P(PAD), y + P(76), r->image ? TR("The files of the image are on the USB port as a disk.", "イメージの中のファイルをUSBディスクとして接続しています。") : TR("The card is on the USB port as a disk.", "カードをUSBディスクとして接続しています。"),
+			 P(F_BODY), FONT_REGULAR, C_TEXT, w - 2 * P(PAD));
+		gfx_text(&U.s, x + P(PAD), y + P(110), TR("Eject it on the PC to go back to the machine.", "PC側で取り出すとマシンに戻ります。"), P(F_BODY), FONT_REGULAR, C_DIM, w - 2 * P(PAD));
+	}
 	if (r->ejected()) {
 		return 1;
 	}
@@ -2255,14 +2323,15 @@ void menu_usb_reader(const MenuPlatform *p, int image, const char *(*start)(void
 	r.why = NULL;
 	r.image = image;
 	U.watch = ejected;
-	notice(TR("Handing the card over\xe2\x80\xa6", "カードを渡しています\xe2\x80\xa6"), 0);
+	notice((image == 2) ? TR("Connecting the drives\xe2\x80\xa6", "ドライブを接続しています\xe2\x80\xa6") : TR("Handing the card over\xe2\x80\xa6", "カードを渡しています\xe2\x80\xa6"), 0);
 	r.why = start();
 	/* going back without the PC's eject: the PC may still have writes to make, so it is asked first */
-	while (run_layer(reader_layer, &r) == 2 && !U.quit &&
+	/* (the FDD Link answers a write only once it is on the disk: nothing is left half done) */
+	while (run_layer(reader_layer, &r) == 2 && !U.quit && image != 2 &&
 	       !confirm(TR("Back without ejecting?", "取り出さずに戻りますか？"), TR("Eject it on the PC first, or what it was writing may be lost.", "先にPC側で取り出してください。書き込み中のデータが失われることがあります。"), TR("Go Back", "戻る"), 1)) {
 	}
 	if (r.why == NULL) {
-		notice(TR("Taking the card back\xe2\x80\xa6", "カードを戻しています\xe2\x80\xa6"), 0);
+		notice((image == 2) ? TR("Taking the drives back\xe2\x80\xa6", "ドライブを戻しています\xe2\x80\xa6") : TR("Taking the card back\xe2\x80\xa6", "カードを戻しています\xe2\x80\xa6"), 0);
 		stop();
 	}
 }

@@ -6,7 +6,7 @@
 # Builds natively (x86-64, for the tests) and with an aarch64 toolchain file (the Pi).
 cmake_minimum_required(VERSION 3.16)
 project(98pi_zero2w C ASM)
-set(PC98PI_ZERO2W_VERSION "1.3.0")
+set(PC98PI_ZERO2W_VERSION "1.3.5")
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
@@ -84,8 +84,13 @@ if(PC98_LOG)
     target_compile_definitions(pal_base PRIVATE PAL_LOG=1)
 endif()
 
+# the 98FDD pHAT: real floppy drives on the 40-pin header (app/fdd, DESIGN_FDD.md)
+set(FDD_SRCS app/fdd/flux_dec.c app/fdd/flux_enc.c app/fdd/fdd_drive.c app/fdd/fdd_hw_pi.c app/fdd/fdd_hw_sim.c
+    app/fdd/fdd_phys.c app/fdd/fdd_link.c)
+
 # pc98run: the machine without a screen - tests, speed measurements, profile runs
-add_executable(pc98run app/headless.c)
+add_executable(pc98run app/headless.c ${FDD_SRCS})
+target_include_directories(pc98run PRIVATE app)
 target_link_libraries(pc98run PRIVATE pal_base pc98core m)
 
 set(ALL_TARGETS pc98core pal_base pc98run)
@@ -97,7 +102,7 @@ set_source_files_properties(${UI_SRCS} PROPERTIES COMPILE_DEFINITIONS "PC98PI_ZE
 
 # uipreview: the settings window drawn into PNG files on a PC (a look at it without the board)
 if(NOT CMAKE_CROSSCOMPILING)
-    add_executable(uipreview tools/uipreview.c app/audio_fx.c app/settings.c app/fdd_ext.c ${UI_SRCS})
+    add_executable(uipreview tools/uipreview.c app/audio_fx.c app/settings.c app/fdd_ext.c ${FDD_SRCS} ${UI_SRCS})
     target_include_directories(uipreview PRIVATE third_party/stb app app/ui)
     target_link_libraries(uipreview PRIVATE pal_base pc98core m)
 endif()
@@ -109,7 +114,7 @@ if(PkgConfig_FOUND)
     pkg_check_modules(ALSA IMPORTED_TARGET alsa)
 endif()
 if(DRM_FOUND AND ALSA_FOUND)
-    add_executable(98pi_zero2w app/main.c app/usb_reader.c app/usb_image.c app/usb_ffs.c app/audio_fx.c app/settings.c app/fdd_ext.c
+    add_executable(98pi_zero2w app/main.c app/usb_reader.c app/usb_image.c app/usb_ffs.c app/audio_fx.c app/settings.c app/fdd_ext.c ${FDD_SRCS}
         app/symphony/symphony.c app/symphony/sym_arranger.c app/symphony/sym_bank.c app/symphony/sym_sampler.c app/symphony/sym_hall.c ${UI_SRCS} pal/video_drm.c pal/input_evdev.c pal/audio_alsa.c pal/bt.c)
     target_link_libraries(98pi_zero2w PRIVATE pal_base pc98core PkgConfig::DRM PkgConfig::ALSA pthread m)
     list(APPEND ALL_TARGETS 98pi_zero2w)
@@ -177,6 +182,19 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_include_directories(test_score_tap PRIVATE ${CORE} ${CORE}/include ${CORE}/sound)
     target_link_libraries(test_score_tap PRIVATE m)
     add_test(NAME score_tap COMMAND test_score_tap)
+
+    # the real floppy drives: the flux both ways, the drive manager and the PC link on simulated drives
+    add_executable(test_flux_roundtrip ${T}/fdd/flux_roundtrip.c app/fdd/flux_dec.c app/fdd/flux_enc.c)
+    target_include_directories(test_flux_roundtrip PRIVATE app/fdd)
+    add_test(NAME flux_roundtrip COMMAND test_flux_roundtrip)
+    add_executable(test_fdd_drive ${T}/fdd/drive_sim.c ${FDD_SRCS})
+    target_include_directories(test_fdd_drive PRIVATE app/fdd)
+    target_link_libraries(test_fdd_drive PRIVATE pal_base pc98core m)
+    add_test(NAME fdd_drive COMMAND test_fdd_drive ${CMAKE_BINARY_DIR})
+    add_executable(test_fdd_link ${T}/fdd/link_test.c ${FDD_SRCS})
+    target_include_directories(test_fdd_link PRIVATE app/fdd win/fddlink)
+    target_link_libraries(test_fdd_link PRIVATE pal_base pc98core m)
+    add_test(NAME fdd_link COMMAND test_fdd_link ${CMAKE_BINARY_DIR})
 
     foreach(py test_audio_effects test_orchestra test_release_media test_video_async_layout test_video_reset)
         add_test(NAME ${py} COMMAND python3 ${T}/${py}.py)

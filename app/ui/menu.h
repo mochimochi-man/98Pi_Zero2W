@@ -53,7 +53,7 @@ typedef struct {
 	void	(*bt_remove)(const char *addr);
 } MenuPlatform;
 
-enum { MENU_CLOSED, MENU_RESET, MENU_POWEROFF, MENU_STATE_LOADED, MENU_USB_SD, MENU_USB_IMAGE };
+enum { MENU_CLOSED, MENU_RESET, MENU_POWEROFF, MENU_STATE_LOADED, MENU_USB_SD, MENU_USB_IMAGE, MENU_FDD_LINK };
 extern int g_menu_usb_drive;		/* MENU_USB_IMAGE: the drive whose image is shown: 0 FDD1, 1 FDD2, 2 HDD */
 
 int	menu_run(const MenuPlatform *p);		/* MENU_*; the settings were saved to 98pi_zero2w.cfg */
@@ -66,6 +66,10 @@ void	menu_save_settings(void);
 /* app/main.c */
 extern int g_cpu_mode, g_cpu_mode_boot;			/* 0 V30, 1 80286, 2 80286 + 386 instructions: chosen / running */
 extern int g_line200;
+extern int g_mouse_speed;				/* the machine's mouse speed: MOUSE_SPEEDS[g_mouse_speed] percent */
+#define MOUSE_SPEEDS	{ 25, 50, 75, 100, 150 }
+#define MOUSE_SPEED_N	5
+#define MOUSE_SPEED_STD	3
 extern char g_bios_file[40], g_font_file[40];
 
 #ifdef __cplusplus

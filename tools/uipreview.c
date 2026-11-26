@@ -25,7 +25,7 @@
 #include "stb_image_write.h"
 #pragma GCC diagnostic pop
 
-int g_cpu_mode = 2, g_cpu_mode_boot = 2, g_line200 = 0;
+int g_cpu_mode = 2, g_cpu_mode_boot = 2, g_line200 = 0, g_mouse_speed = MOUSE_SPEED_STD;
 char g_bios_file[40] = "", g_font_file[40] = "";
 
 static UINT16 s_frame[640 * 480];

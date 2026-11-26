@@ -5,6 +5,7 @@
  * same way). One thread watches every device and the directory itself, so devices can come and go. */
 #include <compiler.h>
 #include <host.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -27,6 +28,8 @@ typedef struct {
 	int	fd;
 	char	name[32];		/* eventN */
 	UINT8	pad;			/* a game pad: its state is in dirs / btns */
+	UINT8	kbd;			/* a keyboard (counted in s_kbds) */
+	char	addr[18];		/* a keyboard's Bluetooth address ("AA:BB:..", "" when not Bluetooth) */
 	UINT8	dirs, btns;		/* pressed: bit 0 up, 1 down, 2 left, 3 right; bit 0 trigger 1, bit 1 trigger 2 */
 	UINT8	hat;			/* the same four bits, from the hat */
 	SINT32	amin[2], amax[2];	/* the stick's range */
@@ -35,6 +38,8 @@ typedef struct {
 static Dev s_dev[MAX_DEV];
 static pthread_t s_thread;
 static volatile int s_quit;
+static int s_kbds;			/* keyboards open now (read by bt.c's thread) */
+static pthread_mutex_t s_kbd_mx = PTHREAD_MUTEX_INITIALIZER;	/* the keyboards' kbd and addr, for that thread */
 static int s_inotify = -1;
 
 /* keys for the machine, from the input thread to the emulation thread */
@@ -43,6 +48,8 @@ static volatile UINT s_kq_w, s_kq_r;
 
 static volatile int s_mouse_dx, s_mouse_dy, s_wheel, s_presses;
 static volatile UINT8 s_mouse_btn = 0xa0;	/* as the 8255 reads them: active low, 80h left, 20h right */
+static volatile int s_mouse_pct = 100;		/* the machine's mouse moves this many percent of the host's */
+static int s_rem_x, s_rem_y;			/* what a scaled move left over (hundredths of a count), for the next one */
 static volatile UINT8 s_pad = 0xff;
 static volatile int s_menu_req;
 static int s_keylog;			/* PC98_KEYLOG=1: every key event and what went to the machine, on stderr (diagnosis) */
@@ -141,10 +148,24 @@ int pal_input_menu_request(void)
 UINT8 host_mouse(SINT16 *dx, SINT16 *dy)
 {
 	int x = __atomic_exchange_n(&s_mouse_dx, 0, __ATOMIC_ACQ_REL), y = __atomic_exchange_n(&s_mouse_dy, 0, __ATOMIC_ACQ_REL);
+	const int pct = s_mouse_pct;
 
+	if (pct != 100) {
+		x = x * pct + s_rem_x;
+		y = y * pct + s_rem_y;
+		s_rem_x = x % 100;
+		s_rem_y = y % 100;
+		x /= 100;
+		y /= 100;
+	}
 	*dx = (SINT16)((x > 32767) ? 32767 : (x < -32768) ? -32768 : x);
 	*dy = (SINT16)((y > 32767) ? 32767 : (y < -32768) ? -32768 : y);
 	return s_mouse_btn;
+}
+
+void pal_input_set_mouse_speed(int percent)
+{
+	s_mouse_pct = (percent < 10) ? 10 : (percent > 400) ? 400 : percent;
 }
 
 /* the mouse for the settings window: movement and wheel since the last call, the buttons as they are, and how
@@ -195,7 +216,30 @@ static void dev_close(Dev *d)
 		if (d->pad) {
 			pad_update();
 		}
+		if (d->kbd) {
+			pthread_mutex_lock(&s_kbd_mx);
+			d->kbd = 0;
+			s_kbds--;
+			pthread_mutex_unlock(&s_kbd_mx);
+		}
 	}
+}
+
+/* keyboards there now, USB or Bluetooth (letters and the space bar: not the HDMI remote's keys); the Bluetooth
+ * address of each of the first max ("" when it is not a Bluetooth device) */
+int pal_input_keyboards(char (*addr)[18], int max)
+{
+	int i, n = 0, all;
+
+	pthread_mutex_lock(&s_kbd_mx);
+	all = s_kbds;
+	for (i = 0; i < MAX_DEV && n < max; i++) {
+		if (s_dev[i].kbd) {
+			memcpy(addr[n++], s_dev[i].addr, sizeof(addr[0]));
+		}
+	}
+	pthread_mutex_unlock(&s_kbd_mx);
+	return all;
 }
 
 static void dev_open(const char *name)
@@ -246,6 +290,24 @@ static void dev_open(const char *name)
 				d->amax[i] = ai.maximum;
 			}
 		}
+	}
+	if (TEST_BIT(keybits, KEY_A) && TEST_BIT(keybits, KEY_Z) && TEST_BIT(keybits, KEY_SPACE)) {
+		struct input_id id;
+		char uniq[32] = { 0 }, addr[18] = { 0 };
+
+		/* a Bluetooth device's input carries its address: bt.c asks what kind of device that is (some mice
+		 * bring a keyboard input of their own) */
+		if (ioctl(fd, EVIOCGID, &id) == 0 && id.bustype == BUS_BLUETOOTH &&
+		    ioctl(fd, EVIOCGUNIQ(sizeof(uniq) - 1), uniq) >= 0 && strlen(uniq) == 17) {
+			for (i = 0; i < 17; i++) {
+				addr[i] = (char)toupper((unsigned char)uniq[i]);
+			}
+		}
+		pthread_mutex_lock(&s_kbd_mx);
+		memcpy(d->addr, addr, sizeof(d->addr));
+		d->kbd = 1;
+		s_kbds++;
+		pthread_mutex_unlock(&s_kbd_mx);
 	}
 	ioctl(fd, EVIOCGRAB, 1);		/* the keys are the machine's alone (not the Linux console's) */
 }

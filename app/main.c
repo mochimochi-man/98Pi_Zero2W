@@ -31,6 +31,9 @@
 #include "ui/menu.h"
 #include "fdd_ext.h"
 #include "usb_reader.h"
+#include "fdd/fdd_phys.h"
+#include "fdd/fdd_link.h"
+#include "fdd/fdd_hw.h"
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -50,6 +53,14 @@ char g_bios_file[40] = "";
 char g_font_file[40] = "";
 int g_cpu_mode = 2, g_cpu_mode_boot = 2;	/* 0 V30, 1 80286, 2 80286 + 386 instructions: chosen / running */
 int g_line200;					/* 200-line graphics: 0 dark odd lines, 1 doubled, 2 interpolated */
+int g_mouse_speed = MOUSE_SPEED_STD;
+
+static void apply_mouse_speed(void)
+{
+	static const int pct[MOUSE_SPEED_N] = MOUSE_SPEEDS;
+
+	pal_input_set_mouse_speed(pct[(g_mouse_speed >= 0 && g_mouse_speed < MOUSE_SPEED_N) ? g_mouse_speed : MOUSE_SPEED_STD]);
+}
 
 static volatile sig_atomic_t s_quit;
 static int s_flat_out;				/* --flat: no real-time wait (measurements) */
@@ -592,6 +603,9 @@ static void run_reader(void)
 		usb_reader_image(path, g_menu_usb_drive == 2);
 		menu_usb_reader(&p, 1, usb_reader_image_start, usb_reader_image_ejected, usb_reader_image_stop);
 	}
+	else if (s_end == MENU_FDD_LINK) {
+		menu_usb_reader(&p, 2, fdd_link_start, fdd_link_ended, fdd_link_stop);
+	}
 	else {
 		menu_usb_reader(&p, 0, usb_reader_start, usb_reader_ejected, usb_reader_stop);
 	}
@@ -617,16 +631,19 @@ static void *emulate(void *arg)
 		if (pal_input_menu_request()) {
 			const int r = run_menu();
 
-			if (r == MENU_RESET || r == MENU_POWEROFF || r == MENU_USB_SD || r == MENU_USB_IMAGE) {
+			if (r == MENU_RESET || r == MENU_POWEROFF || r == MENU_USB_SD || r == MENU_USB_IMAGE || r == MENU_FDD_LINK) {
 				s_end = r;
 				break;
 			}
+			fdd_phys_menu_opened();		/* a real drive may hold another disk now */
+			apply_mouse_speed();
 			/* time stood still while the window was open: start counting again from here */
 			t0 = pal_now_us();
 			emu_us = 0;
 			prevcyc = cycles_now();
 		}
 		fdd_ext_tick();
+		fdd_phys_tick();
 		lamps_tick();
 		while (pal_input_pop(&nkey, &down)) {
 			keyunit_key(nkey, down);
@@ -753,6 +770,24 @@ int main(int argc, char **argv)
 	if (cd == NULL) {
 		cd = settings_get("cd", "");
 	}
+#ifdef PAL_LOG
+	/* development: PC98_FDD_SIM=A.HDM[,B.HDM] (under the root) puts simulated drives in place of the 98FDD pHAT */
+	if (getenv("PC98_FDD_SIM")) {
+		char list[MAX_PATH * 2], *tok, *save = NULL;
+		int n = 0;
+
+		snprintf(list, sizeof(list), "%s", getenv("PC98_FDD_SIM"));
+		for (tok = strtok_r(list, ",", &save); tok && n < 2; tok = strtok_r(NULL, ",", &save), n++) {
+			char path[MAX_PATH * 2];
+
+			snprintf(path, sizeof(path), "%s/%s", root, tok);
+			fdd_hw_sim_insert(n, path, 0);
+		}
+		fdd_phys_init(1);
+	}
+	else
+#endif
+	fdd_phys_init(0);				/* the 98FDD pHAT, if it is on the header */
 	snprintf(g_bios_file, sizeof(g_bios_file), "%s", bios ? bios : settings_get("biosfile", ""));
 	snprintf(g_font_file, sizeof(g_font_file), "%s", font ? font : settings_get("fontfile", ""));
 	if (mul <= 0) {
@@ -774,10 +809,13 @@ int main(int argc, char **argv)
 	s_volume = settings_get_int("volume", 100, 0, 100);
 	s_lamps = settings_get_int("lamps", 1, 0, 1);
 	g_line200 = settings_get_int("line200", 0, 0, 2);
+	g_mouse_speed = settings_get_int("mousespeed", MOUSE_SPEED_STD, 0, MOUSE_SPEED_N - 1);
 	g_cpu_mode = g_cpu_mode_boot = (cpu < 0 || cpu > 2) ? 2 : cpu;
 
 	pal_video_open(CPU_VIDEO);
 	pal_input_open(CPU_HOST);
+	apply_mouse_speed();
+	pal_bt_auto_start();			/* no keyboard: one waiting to be paired is paired, for the first minute */
 
 	/* the machine: a PC-9801VX with an EGC, 13 MB of extended memory, two floppy drives with the 1.44 MB interface
 	 * and a PC-9801-26K sound board */
@@ -831,7 +869,11 @@ int main(int argc, char **argv)
 	video_set_line200(g_line200);
 	machine_reset();
 	for (i = 0; i < 2; i++) {
-		if (fd[i][0] && file_exists(fd[i]) && fdd_ext_is(fd[i])) {
+		if (fdd_phys_is(fd[i])) {		/* a real drive: once the drives have been looked for */
+			fdd_phys_wait_probe();
+			fdd_phys_mount(i, fdd_phys_is(fd[i]));
+		}
+		else if (fd[i][0] && file_exists(fd[i]) && fdd_ext_is(fd[i])) {
 			fdd_ext_mount(i, fd[i]);
 		}
 		else if (fd[i][0] && file_exists(fd[i]) && drv_fd_mount(i, fd[i]) == 0) {
@@ -843,6 +885,7 @@ int main(int argc, char **argv)
 		g_settings.fdd_image[0], g_settings.fdd_image[1], g_settings.cd_image, g_settings.clock_mul, cpu);
 
 	fdd_ext_started();
+	fdd_phys_started();
 	sound_start();
 	pal_lock_memory();
 	if (pthread_create(&emu, NULL, emulate, NULL)) {
@@ -856,10 +899,13 @@ int main(int argc, char **argv)
 	pal_video_wait();
 	machine_term();				/* the disk images are closed: what was written is on the card */
 	hf_term();
-	if (s_end == MENU_USB_SD || s_end == MENU_USB_IMAGE) {	/* the card or an image to the PC, then the machine again */
+	if (s_end == MENU_USB_SD || s_end == MENU_USB_IMAGE || s_end == MENU_FDD_LINK) {	/* the card, an image or the drives to the PC, then the machine again */
+		symphony_close();			/* its recordings are a file on the card, open: the card could not be let go */
 		run_reader();
 		s_end = MENU_RESET;
 	}
+	fdd_phys_stop();				/* every write on its disk before the program goes */
+	pal_bt_auto_stop();				/* nothing of it left running when the program runs again */
 	pal_input_close();
 	pal_video_close();
 	pal_audio_close();
