@@ -5580,6 +5580,8 @@ boot_jump:
         mov     bx, ax
         xor     ax, ax
         mov     ds, ax
+        call    text_clear              ; "Booting" goes: not every program clears
+                                        ; the text screen before it draws
         call    cursor_off              ; the IPL gets the screen with no
         xor     ax, ax                  ; cursor, as from NEC's BIOS
         mov     es, ax

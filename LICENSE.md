@@ -21,7 +21,7 @@ and, for the operating system, in `LICENSES/` inside the SD card set.
 | Code written for this project | **MIT** — see §2 |
 | Fonts, libraries and recordings built into the program | permissive or public domain — see §4 |
 | The operating system on the SD card (Linux, BusyBox, BlueZ, glibc, …) | each its own licence, **GPL and LGPL among them** — see §5 |
-| Source code of the operating system | `98Pi_Zero2W-1.3.5-os-sources.zip` on the 1.3.5 release page — see §5 |
+| Source code of the operating system | `98Pi_Zero2W-1.3.6-os-sources.zip` on the 1.3.6 release page — see §5 |
 | NEC PC-9801 ROM, BIOS or font data | **none** — see §3 |
 
 The SD card set is a collection of separate works. The emulator program is the
@@ -116,7 +116,7 @@ revision are in `core/sound/samples/` and `symphony/`.
 
 ## 5. The operating system in the SD card set
 
-The SD card set (`98Pi_Zero2W-1.3.5-sd.zip` on the 1.3.5 release page, https://github.com/mochimochi-man/98Pi_Zero2W/releases) holds a minimal Linux
+The SD card set (`98Pi_Zero2W-1.3.6-sd.zip` on the 1.3.6 release page, https://github.com/mochimochi-man/98Pi_Zero2W/releases) holds a minimal Linux
 system built with Buildroot 2026.02.3 from
 `os/configs/98pi_zero2w_release_defconfig`.
 
@@ -147,7 +147,7 @@ system built with Buildroot 2026.02.3 from
 | libpthread-stubs | 0.5 | MIT |
 
 The complete corresponding source code of all of these, with the patches and
-the build configuration, is in **`98Pi_Zero2W-1.3.5-os-sources.zip`** on the same release page,
+the build configuration, is in **`98Pi_Zero2W-1.3.6-os-sources.zip`** on the same release page,
 published alongside the SD card set. It also holds Buildroot 2026.02.3 itself
 and the record of the toolchain (Bootlin aarch64 glibc stable 2025.08-1) that
 the C library and the GCC runtime come from.
@@ -171,7 +171,7 @@ the C library and the GCC runtime come from.
    `LICENSES/` in the SD card set.
 2. **If you pass on the SD card set, or anything built from it, make the
    operating system's source code available too** — the simplest way is to
-   pass on `98Pi_Zero2W-1.3.5-os-sources.zip` with it. This is what the GPL and
+   pass on `98Pi_Zero2W-1.3.6-os-sources.zip` with it. This is what the GPL and
    the LGPL ask.
 3. **Keep the copyright notices** in any source you redistribute.
 

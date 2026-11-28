@@ -18,7 +18,7 @@
 | このプロジェクトのために書いたコード | **MIT** — §2 |
 | プログラムに内蔵したフォント・ライブラリ・録音 | 寛容なライセンスまたはパブリックドメイン — §4 |
 | SD カード一式の OS（Linux、BusyBox、BlueZ、glibc ほか） | それぞれのライセンス。**GPL・LGPL を含みます** — §5 |
-| OS のソースコード | 1.3.5 のリリースページの `98Pi_Zero2W-1.3.5-os-sources.zip` — §5 |
+| OS のソースコード | 1.3.6 のリリースページの `98Pi_Zero2W-1.3.6-os-sources.zip` — §5 |
 | NEC の PC-9801 の ROM・BIOS・フォントデータ | **含みません** — §3 |
 
 SD カード一式は別々の著作物の集まりです。エミュレータ本体は作者のもので MIT です。Linux 上の通常のプログラムとして動き、
@@ -77,7 +77,7 @@ CC0-1.0 のため、改変・再配布に許可や表示は要りません。本
 
 ## 5. SD カード一式の OS
 
-SD カード一式（1.3.5 のリリースページ https://github.com/mochimochi-man/98Pi_Zero2W/releases の `98Pi_Zero2W-1.3.5-sd.zip`）には、`os/configs/98pi_zero2w_release_defconfig` から
+SD カード一式（1.3.6 のリリースページ https://github.com/mochimochi-man/98Pi_Zero2W/releases の `98Pi_Zero2W-1.3.6-sd.zip`）には、`os/configs/98pi_zero2w_release_defconfig` から
 Buildroot 2026.02.3 で作った最小構成の Linux が入っています。
 
 ### 5.1 ソースコードのあるソフトウェア
@@ -91,7 +91,7 @@ Buildroot 2026.02.3 で作った最小構成の Linux が入っています。
 - readline 8.3 — GPL-3.0+
 - alsa-lib 1.2.15.3 — LGPL-2.1+、alsa-utils 1.2.15.2 — GPL-2.0
 
-これらすべての完全なソースコードは、パッチとビルド設定を含めて、同じリリースページの **`98Pi_Zero2W-1.3.5-os-sources.zip`** にあり、
+これらすべての完全なソースコードは、パッチとビルド設定を含めて、同じリリースページの **`98Pi_Zero2W-1.3.6-os-sources.zip`** にあり、
 SD カード一式と並べて公開しています。Buildroot 2026.02.3 本体と、C ライブラリと GCC ランタイムの元になった
 ツールチェーン（Bootlin aarch64 glibc stable 2025.08-1）の記録も入っています。
 
@@ -109,7 +109,7 @@ SD カード一式と並べて公開しています。Buildroot 2026.02.3 本体
 
 1. **この文書と `licenses/` を一緒に渡し**、SD カード一式の `LICENSES/` も残してください。
 2. **SD カード一式やそれから作ったものを渡す場合は、OS のソースコードも入手できるようにしてください。**
-   `98Pi_Zero2W-1.3.5-os-sources.zip` を一緒に渡すのが簡単です。GPL と LGPL がこれを求めています。
+   `98Pi_Zero2W-1.3.6-os-sources.zip` を一緒に渡すのが簡単です。GPL と LGPL がこれを求めています。
 3. 再配布するソースの**著作権表示を残してください。**
 
 ---

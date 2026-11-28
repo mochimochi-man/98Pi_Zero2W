@@ -6,7 +6,7 @@
 # Builds natively (x86-64, for the tests) and with an aarch64 toolchain file (the Pi).
 cmake_minimum_required(VERSION 3.16)
 project(98pi_zero2w C ASM)
-set(PC98PI_ZERO2W_VERSION "1.3.5")
+set(PC98PI_ZERO2W_VERSION "1.3.6")
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)

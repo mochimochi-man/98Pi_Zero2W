@@ -1,7 +1,7 @@
 ################################################################################
 # 98Pi Zero2W - built from the tree this external tree is part of
 ################################################################################
-PC98PI_ZERO2W_VERSION = 1.3.5
+PC98PI_ZERO2W_VERSION = 1.3.6
 PC98PI_ZERO2W_SITE = $(BR2_EXTERNAL_PC98PI_ZERO2W_PATH)/..
 PC98PI_ZERO2W_SITE_METHOD = local
 PC98PI_ZERO2W_LICENSE = MIT

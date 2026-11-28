@@ -12,6 +12,6 @@ LICENSE.md in the parent directory says which applies to what.
 
 The licences of the operating system in the SD card set (Linux, BusyBox,
 BlueZ, glibc, the Raspberry Pi firmware and the rest) are in LICENSES/ inside
-98Pi_Zero2W-1.3.5-sd.zip, and with the source code in
-98Pi_Zero2W-1.3.5-os-sources.zip, both on the 1.3.5 release page:
+98Pi_Zero2W-1.3.6-sd.zip, and with the source code in
+98Pi_Zero2W-1.3.6-os-sources.zip, both on the 1.3.6 release page:
 https://github.com/mochimochi-man/98Pi_Zero2W/releases
