@@ -20,6 +20,7 @@ typedef struct {
 	int	buttons;		/* bit 0: the left button is down */
 	int	wheel;			/* notches turned since the last poll, away from the user positive */
 	int	quit;			/* the program is being stopped: the window closes at once */
+	int	link;			/* the PC's emulator asks for the FDD Link: the settings window closes into it */
 	int	nkeys;
 	struct {
 		UINT8	code;		/* PC-98 key number */
@@ -64,7 +65,7 @@ void menu_usb_reader(const MenuPlatform *p, int image, const char *(*start)(void
 void	menu_save_settings(void);
 
 /* app/main.c */
-extern int g_cpu_mode, g_cpu_mode_boot;			/* 0 V30, 1 80286, 2 80286 + 386 instructions: chosen / running */
+extern int g_cpu_mode, g_cpu_mode_boot;			/* 0 V30, 1 80286, 2 80386: chosen / running */
 extern int g_line200;
 extern int g_mouse_speed;				/* the machine's mouse speed: MOUSE_SPEEDS[g_mouse_speed] percent */
 #define MOUSE_SPEEDS	{ 25, 50, 75, 100, 150 }

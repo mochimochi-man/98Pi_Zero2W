@@ -18,7 +18,8 @@ typedef struct Pc98Adapter {
     unsigned pbus_msw;
     unsigned pbus_valid;
     unsigned switched;       /* task_committed sink */
-    unsigned menu;           /* 0 V30, 1 286, 2 286 + 386 instructions */
+    unsigned menu;           /* 0 V30, 1 286, 2 80386 */
+    unsigned on386;          /* menu 2: the 80386 of i386.c holds the CPU (else the 286 with the 386 instructions: real mode) */
     unsigned active;         /* 1: new CPU owns registers */
     unsigned stopped;        /* unsupported instruction: CPU frozen */
     unsigned pending;        /* latched IRQ vector | 0x100 (blocked by a shadow) */
@@ -70,6 +71,11 @@ void pc98_adapt_mirror(void);
 /* One instruction (REP: one iteration) and its clocks, by the reference CPU. Used by pc98_adapt_exec when the
  * fast path declines. Returns the step result. */
 enum Pc98StepResult pc98_adapt_step(unsigned *clocks);
+
+/* The clocks the reference step would charge for an instruction: ib = its bytes (at least the first min(nf, 8)),
+ * nf = its length, ip0/cx0 = IP and CX before it, ip1 = IP after it, cl0 = CL before it. fast16 uses it for the
+ * 386 instructions it runs itself (menu 2), so both paths count the same clocks. */
+unsigned pc98_adapt_clocks(Pc98Adapter *A, const uint8_t *ib, unsigned nf, unsigned ip0, unsigned cx0, unsigned ip1, unsigned cl0);
 
 /* Live views for devices that sample the CPU. */
 unsigned pc98_adapt_is_ei(void);

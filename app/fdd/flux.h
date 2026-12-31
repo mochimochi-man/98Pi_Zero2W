@@ -3,7 +3,7 @@
  *
  * flux.h - the magnetic recording of a floppy track, both ways:
  *   flux_dec.c  the time between flux reversals (as read from a drive) -> the sectors on the track
- *   flux_enc.c  sectors / a data field -> the cells to record -> the bits the SPI port sends (98FDD pHAT)
+ *   flux_enc.c  sectors / a data field -> the cells to record -> the bits the SPI port sends (FDD Link)
  *
  * Times are in ticks of a sample clock (`freq` ticks a second) on the way in, in microseconds / nanoseconds
  * on the way out. Position 0 is the index pulse. */

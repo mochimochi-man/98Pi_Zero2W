@@ -377,6 +377,7 @@ static void body(SsCtx *c)
 	gdc_state(c);
 	gdcfig_state(c);
 	egc_state(c);
+	pegc_state(c);
 	video_state(c);
 	board_state(c);
 	spk_state(c);

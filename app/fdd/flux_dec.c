@@ -13,8 +13,11 @@
 #define HIST_BUCKETS	64
 #define MAX_BITS	(2048 * 1024)
 #define BTIME_SHIFT	8
-#define PLL_PERIOD_ADJ	0.03f
-#define PLL_PHASE_ADJ	0.55f
+/* Measured on the board (8 MHz samples, 22 tracks of a 2HD disk, inner ones with strong peak shift): a loop that
+ * follows each reversal less (0.20-0.30) and the speed slowly (0.002-0.008) read every sector that could be read;
+ * 0.55 / 0.03 lost lock in 4 tracks of 10 near the spindle, the rest of the sector then slipped. */
+#define PLL_PERIOD_ADJ	0.005f
+#define PLL_PHASE_ADJ	0.25f
 #define DAM_WINDOW	60
 
 #define FM_AM_ID	0xf57e
@@ -136,11 +139,51 @@ static float estimate_cell(const fx_stream_t *s, const stats_t *st)
 	if (k0 < 0 || !bucket) {
 		return 0;
 	}
+	/* the shortest peak only: its top, and an eighth of it on either side.  Where the 2-cell and 3-cell peaks are
+	 * broad they meet above the floor, and the mean of both made the cell 20 % long (a track that then read nothing) */
+	{
+		int top = k0, w;
+
+		while (top < k1 && st->hist[top + 1] >= st->hist[top]) {
+			top++;
+		}
+		w = top / 8 > 1 ? top / 8 : 1;
+		k0 = top - w > k0 ? top - w : k0;
+		k1 = top + w < k1 ? top + w : k1;
+	}
+	/* a bucket holds whole samples k * bucket ... k * bucket + bucket - 1: its middle is (bucket - 1) / 2 in */
 	for (k = k0; k <= k1; k++) {
-		num += (uint64_t)st->hist[k] * (uint64_t)(2 * k + 1) * bucket;
+		num += (uint64_t)st->hist[k] * (uint64_t)(2 * k * bucket + bucket - 1);
 		den += st->hist[k];
 	}
-	return den ? (float)num / (float)(den * 4) : 0.0f;
+	if (!den) {
+		return 0.0f;
+	}
+	/* then from the 2-, 3- and 4-cell peaks together: time over cells.  Near the spindle the reversals crowd and
+	 * shift (2 cells read long, 3 short, measured): the shortest peak alone gave the cell 3-8 % long */
+	{
+		float c = (float)num / (float)(den * 4);
+		int pass;
+
+		for (pass = 0; pass < 3; pass++) {	/* again from the better cell: the peaks it counts move with it */
+			double t = 0, n = 0;
+
+			for (k = 1; k < HIST_BUCKETS - 1; k++) {
+				const float v = ((float)(k * bucket) + (float)(bucket - 1) * 0.5f);
+				const int m = (int)(v / c + 0.5f);
+
+				if (m >= 2 && m <= 4 && v > ((float)m - 0.3f) * c && v < ((float)m + 0.3f) * c) {
+					t += (double)st->hist[k] * v;
+					n += (double)st->hist[k] * m;
+				}
+			}
+			if (n <= 0) {
+				break;
+			}
+			c = (float)(t / n);
+		}
+		return c;
+	}
 }
 
 static void pll_sink(fx_dec_t *d, pll_t *p, uint32_t flux)

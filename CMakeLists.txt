@@ -6,7 +6,7 @@
 # Builds natively (x86-64, for the tests) and with an aarch64 toolchain file (the Pi).
 cmake_minimum_required(VERSION 3.16)
 project(98pi_zero2w C ASM)
-set(PC98PI_ZERO2W_VERSION "1.3.6")
+set(PC98PI_ZERO2W_VERSION "1.4.0")
 
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
@@ -39,7 +39,7 @@ set(CORE_SRCS
     media/fdmedia.c media/fdm_d88.c media/fdm_raw.c media/drives.c dev/fdc765.c
     media/hddmedia.c dev/sasi.c dev/sasi_bind.c dev/ide.c dev/atapi.c media/cdimg.c
     dev/cgwin.c video/crtc.c video/vram.c video/egc.c video/gdc.c video/gdcfig.c video/cgrom.c
-    video/textview.c video/grphview.c video/compose.c
+    video/textview.c video/grphview.c video/compose.c video/pegc.c
     sound/mixer.c sound/speaker.c sound/board26k.c sound/ssg.c sound/fm.c sound/orchestra.c sound/orchestra_sampler.c sound/score_tap.c
     dev/sysctl.c dev/artic.c state.c)
 list(TRANSFORM CORE_SRCS PREPEND ${CORE}/)
@@ -84,9 +84,9 @@ if(PC98_LOG)
     target_compile_definitions(pal_base PRIVATE PAL_LOG=1)
 endif()
 
-# the 98FDD pHAT: real floppy drives on the 40-pin header (app/fdd, DESIGN_FDD.md)
+# the FDD Link: real floppy drives on the 40-pin header (app/fdd, DESIGN_FDD.md)
 set(FDD_SRCS app/fdd/flux_dec.c app/fdd/flux_enc.c app/fdd/fdd_drive.c app/fdd/fdd_hw_pi.c app/fdd/fdd_hw_sim.c
-    app/fdd/fdd_phys.c app/fdd/fdd_link.c)
+    app/fdd/fdd_phys.c app/fdd/fdd_link.c app/fdd/fdd_image.c)
 
 # pc98run: the machine without a screen - tests, speed measurements, profile runs
 add_executable(pc98run app/headless.c ${FDD_SRCS})
@@ -195,6 +195,10 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_include_directories(test_fdd_link PRIVATE app/fdd win/fddlink)
     target_link_libraries(test_fdd_link PRIVATE pal_base pc98core m)
     add_test(NAME fdd_link COMMAND test_fdd_link ${CMAKE_BINARY_DIR})
+    add_executable(test_fdd_image ${T}/fdd/image_test.c ${FDD_SRCS})
+    target_include_directories(test_fdd_image PRIVATE app/fdd)
+    target_link_libraries(test_fdd_image PRIVATE pal_base pc98core m)
+    add_test(NAME fdd_image COMMAND test_fdd_image ${CMAKE_BINARY_DIR})
 
     foreach(py test_audio_effects test_orchestra test_release_media test_video_async_layout test_video_reset)
         add_test(NAME ${py} COMMAND python3 ${T}/${py}.py)

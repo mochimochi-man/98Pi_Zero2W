@@ -51,7 +51,7 @@
 
 char g_bios_file[40] = "";
 char g_font_file[40] = "";
-int g_cpu_mode = 2, g_cpu_mode_boot = 2;	/* 0 V30, 1 80286, 2 80286 + 386 instructions: chosen / running */
+int g_cpu_mode = 2, g_cpu_mode_boot = 2;	/* 0 V30, 1 80286, 2 80386: chosen / running */
 int g_line200;					/* 200-line graphics: 0 dark odd lines, 1 doubled, 2 interpolated */
 int g_mouse_speed = MOUSE_SPEED_STD;
 
@@ -485,6 +485,9 @@ static void menu_poll(MenuInput *in, int wait_ms)
 		if (s_quit) {
 			in->quit = 1;
 		}
+		if (fdd_link_asked() || fdd_link_sd_asked()) {
+			in->link = 1;
+		}
 		if (dx || dy || wheel || in->nkeys || btn != s_ptr_btn || s_quit || pal_now_us() >= until) {
 			s_ptr_btn = btn;
 			break;
@@ -576,12 +579,31 @@ static int run_menu(void)
 	return r;
 }
 
+/* what the PC asked for, with no screen to show it on: it runs until the PC ends it */
+static void reader_headless(const char *(*start)(void), int (*ended)(void), void (*stop)(void))
+{
+	s_quit = 0;				/* the machine's thread set it on its way out; a signal sets it again */
+	if (start() != NULL) {
+		return;
+	}
+	while (!ended() && !s_quit) {
+		pal_sleep_us(100000);
+	}
+	stop();
+}
+
 /* SD Card Reader Mode or Disk Image Reader Mode, with the machine stopped and its images closed */
 static void run_reader(void)
 {
 	MenuPlatform p;
 
 	if (pal_video_ui_open(&s_ui_w, &s_ui_h)) {
+		if (s_end == MENU_FDD_LINK) {		/* the PC's emulator asked for the drives */
+			reader_headless(fdd_link_start, fdd_link_ended, fdd_link_stop);
+		}
+		else if (s_end == MENU_USB_SD) {	/* ... or for the card */
+			reader_headless(usb_reader_start, usb_reader_ejected, usb_reader_stop);
+		}
 		pal_log("usb reader: no window\n");
 		return;
 	}
@@ -611,6 +633,39 @@ static void run_reader(void)
 	}
 }
 
+/* the real drives out of FDD1 / FDD2 for the link (the PC may change their disks): the machine starts without them.
+ * From the saved settings: the machine has already let its drives go (fdd_phys.c clears the names when ejected). */
+static void drop_real_drives(void)
+{
+	int i, changed = 0;
+
+	for (i = 0; i < 2; i++) {
+		const char *key = i ? "fdd1" : "fdd0";
+
+		if (fdd_phys_is(settings_get(key, ""))) {
+			g_settings.fdd_image[i][0] = '\0';
+			settings_set(key, "");
+			changed = 1;
+		}
+	}
+	if (changed) {
+		settings_save();
+	}
+}
+
+/* the FDD Link's serial port, once the drives have been looked for (that takes a moment: not on the way to the
+ * machine) */
+static void *link_listen(void *arg)
+{
+	(void)arg;
+	fdd_phys_wait_probe();
+	while (fdd_phys_init(0) && !fdd_phys_count()) {	/* the drives powered later: found by the drive thread */
+		pal_sleep_us(1000000);
+	}
+	fdd_link_listen();
+	return NULL;
+}
+
 static void *emulate(void *arg)
 {
 	UINT16 *fb = pal_video_frame();
@@ -629,8 +684,11 @@ static void *emulate(void *arg)
 		int down, render, gap;
 
 		if (pal_input_menu_request()) {
-			const int r = run_menu();
+			int r = run_menu();
 
+			if (r == MENU_FDD_LINK && fdd_link_sd_asked()) {
+				r = MENU_USB_SD;		/* the PC asked for the card */
+			}
 			if (r == MENU_RESET || r == MENU_POWEROFF || r == MENU_USB_SD || r == MENU_USB_IMAGE || r == MENU_FDD_LINK) {
 				s_end = r;
 				break;
@@ -642,9 +700,24 @@ static void *emulate(void *arg)
 			emu_us = 0;
 			prevcyc = cycles_now();
 		}
+		if (fdd_link_sd_asked()) {		/* the PC's emulator asked for the card: SD Card Reader Mode */
+			s_end = MENU_USB_SD;
+			break;
+		}
+		if (fdd_link_asked()) {			/* the PC's emulator wants the drives: the link, no window needed */
+			s_end = MENU_FDD_LINK;
+			break;
+		}
 		fdd_ext_tick();
 		fdd_phys_tick();
 		lamps_tick();
+		if (fdd_phys_stalled()) {		/* a real drive coming up: the machine waits for it (fdd_phys.c) */
+			pal_sleep_us(2000);
+			t0 = pal_now_us();
+			emu_us = 0;
+			prevcyc = cycles_now();
+			continue;
+		}
 		while (pal_input_pop(&nkey, &down)) {
 			keyunit_key(nkey, down);
 		}
@@ -767,11 +840,14 @@ int main(int argc, char **argv)
 			fd[i] = settings_get(i ? "fdd1" : "fdd0", "");
 		}
 	}
+	if (fd[0][0] && !strcmp(fd[0], fd[1])) {	/* one disk in both drives (an old settings file): FDD1 only */
+		fd[1] = "";
+	}
 	if (cd == NULL) {
 		cd = settings_get("cd", "");
 	}
 #ifdef PAL_LOG
-	/* development: PC98_FDD_SIM=A.HDM[,B.HDM] (under the root) puts simulated drives in place of the 98FDD pHAT */
+	/* development: PC98_FDD_SIM=A.HDM[,B.HDM] (under the root) puts simulated drives in place of the FDD Link */
 	if (getenv("PC98_FDD_SIM")) {
 		char list[MAX_PATH * 2], *tok, *save = NULL;
 		int n = 0;
@@ -787,7 +863,7 @@ int main(int argc, char **argv)
 	}
 	else
 #endif
-	fdd_phys_init(0);				/* the 98FDD pHAT, if it is on the header */
+	fdd_phys_init(0);				/* the FDD Link, if it is on the header */
 	snprintf(g_bios_file, sizeof(g_bios_file), "%s", bios ? bios : settings_get("biosfile", ""));
 	snprintf(g_font_file, sizeof(g_font_file), "%s", font ? font : settings_get("fontfile", ""));
 	if (mul <= 0) {
@@ -886,6 +962,13 @@ int main(int argc, char **argv)
 
 	fdd_ext_started();
 	fdd_phys_started();
+	{
+		pthread_t lt;
+
+		if (pthread_create(&lt, NULL, link_listen, NULL) == 0) {
+			pthread_detach(lt);
+		}
+	}
 	sound_start();
 	pal_lock_memory();
 	if (pthread_create(&emu, NULL, emulate, NULL)) {
@@ -901,7 +984,14 @@ int main(int argc, char **argv)
 	hf_term();
 	if (s_end == MENU_USB_SD || s_end == MENU_USB_IMAGE || s_end == MENU_FDD_LINK) {	/* the card, an image or the drives to the PC, then the machine again */
 		symphony_close();			/* its recordings are a file on the card, open: the card could not be let go */
+		if (s_end == MENU_FDD_LINK) {
+			drop_real_drives();
+		}
 		run_reader();
+		if (s_end == MENU_FDD_LINK && fdd_link_sd_asked()) {	/* the link ended into SD Card Reader Mode */
+			s_end = MENU_USB_SD;
+			run_reader();
+		}
 		s_end = MENU_RESET;
 	}
 	fdd_phys_stop();				/* every write on its disk before the program goes */

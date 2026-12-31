@@ -5,8 +5,9 @@
  * DS0, drive 1 on DS1; both are 3-mode drives (360 rpm while DENS is active, 300 rpm otherwise). A disk is the cells
  * of every track, one revolution each, built from a raw image (flux_enc.c); reading samples them at the SPI clock as
  * the board does, writing puts the cells of the SPI bits back where the head is. Time is simulated (now() moves only
- * when the caller waits, reads or writes), and every read and write starts a set latency (with jitter) after the call,
- * as the board's ioctl does. */
+ * when the caller waits, reads or writes). A capture starts a set latency (with jitter) after the call, as the
+ * board's ioctl does, and tells when; like the board's SPI it stops for a while between pieces of SIM_SEG bytes (the
+ * pulses then are lost) and tells how long.  A write lands at the time asked for, give or take the jitter. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,8 @@
 #include "flux.h"
 
 #define SIM_HZ		8000000u
+#define SIM_WHZ		2000000u
+#define SIM_SEG		65500u
 #define SIM_TRACKS	168
 #define SPINUP_US	300000.0
 
@@ -275,6 +278,9 @@ static uint64_t sim_wait_index(uint32_t timeout_us)
 		return 0;
 	}
 	next = (floor(s_now / rv) + 1) * rv;
+	if (next < s_now + 1) {				/* s_now on an index already (rounding): the next one */
+		next += rv;
+	}
 	if (next - s_now > timeout_us) {
 		s_now += timeout_us;
 		return 0;
@@ -283,42 +289,64 @@ static uint64_t sim_wait_index(uint32_t timeout_us)
 	return (uint64_t)next;
 }
 
-static int sim_capture(uint8_t *buf, size_t bytes)
+static int sim_capture(uint8_t *buf, size_t bytes, uint64_t *start_out, uint32_t *pause_us)
 {
 	SimDrive *d = selected();
 	const double start = s_now + s_lat + jitter();
-	const double dur_us = (double)bytes * 8 * 1e6 / SIM_HZ;
+	double t0 = start;				/* when the piece starts */
+	size_t off;
+	int k = 0;
 
 	memset(buf, 0, bytes);
-	if (spinning(d) && d->trk[track_no(d)]) {
-		const uint8_t *cells = d->trk[track_no(d)];
-		const double cell_us = rev_us() / d->ncells;
-		const double c0 = angle_now(start) * d->ncells;
-		const long j_end = (long)(c0 + dur_us / cell_us);
-		long j;
+	for (off = 0; off < bytes; off += SIM_SEG, k++) {
+		const size_t len = (bytes - off < SIM_SEG) ? bytes - off : SIM_SEG;
+		const double dur_us = (double)len * 8 * 1e6 / SIM_HZ;
 
-		for (j = (long)ceil(c0); j < j_end; j++) {
-			if (cell_at(cells, (uint32_t)(j % (long)d->ncells))) {
-				const double s = (j - c0) * cell_us * SIM_HZ / 1e6;
-				const size_t si = (size_t)(s + 0.5);
+		if (k > 0) {
+			s_rng = s_rng * 1103515245u + 12345u;
+			pause_us[k - 1] = 40 + (s_rng >> 8) % 21;	/* 40-60 us, as measured on the board */
+			t0 += pause_us[k - 1];
+		}
+		if (spinning(d) && d->trk[track_no(d)]) {
+			const uint8_t *cells = d->trk[track_no(d)];
+			const double cell_us = rev_us() / d->ncells;
+			const double c0 = angle_now(t0) * d->ncells;
+			const long j_end = (long)(c0 + dur_us / cell_us);
+			long j;
 
-				if (si < bytes * 8) buf[si >> 3] |= (uint8_t)(0x80 >> (si & 7));
-				if (si + 1 < bytes * 8) buf[(si + 1) >> 3] |= (uint8_t)(0x80 >> ((si + 1) & 7));
+			for (j = (long)ceil(c0); j < j_end; j++) {
+				if (cell_at(cells, (uint32_t)(j % (long)d->ncells))) {
+					const double s = (j - c0) * cell_us * SIM_HZ / 1e6;
+					const size_t si = off * 8 + (size_t)(s + 0.5);
+
+					if (si < (off + len) * 8) buf[si >> 3] |= (uint8_t)(0x80 >> (si & 7));
+					if (si + 1 < (off + len) * 8) buf[(si + 1) >> 3] |= (uint8_t)(0x80 >> ((si + 1) & 7));
+				}
 			}
 		}
+		t0 += dur_us;
 	}
-	s_now = start + dur_us;
+	*start_out = (uint64_t)(start + 0.5);
+	s_now = t0;
 	return 0;
 }
 
-static int sim_write(const uint8_t *bits, size_t bytes, uint64_t at)
+static int sim_write(const uint8_t *bits, size_t bytes, uint64_t at, uint32_t late_us, uint32_t hz)
 {
+	const double whz = hz ? (double)hz : (double)SIM_WHZ;
 	SimDrive *d = selected();
 	double start, dur_us;
 
 	if ((double)at > s_now) s_now = (double)at;
-	start = s_now + s_lat + jitter();
-	dur_us = (double)bytes * 8 * 1e6 / SIM_HZ;
+	start = s_now + s_jit + jitter();
+	if (bytes > SIM_SEG) {
+		return -1;
+	}
+	if (at && start > (double)at + late_us) {
+		s_now = start;
+		return -1;
+	}
+	dur_us = (double)bytes * 8 * 1e6 / whz;
 	if (spinning(d) && !d->wp) {
 		const int t = track_no(d);
 		const double cell_us = rev_us() / d->ncells;
@@ -338,7 +366,7 @@ static int sim_write(const uint8_t *bits, size_t bytes, uint64_t at)
 			const int b = (bits[i >> 3] >> (7 - (i & 7))) & 1;
 
 			if (!b && prev) {
-				const double pos = c0 + (double)i * 1e6 / SIM_HZ / cell_us;
+				const double pos = c0 + (double)i * 1e6 / whz / cell_us;
 				const uint32_t c = (uint32_t)((long)floor(pos + 0.5) % (long)d->ncells);
 
 				d->trk[t][c >> 3] |= (uint8_t)(0x80 >> (c & 7));
@@ -354,6 +382,6 @@ static uint64_t sim_now(void) { return (uint64_t)s_now; }
 static void sim_sleep(uint32_t us) { s_now += us; }
 
 const fdd_hw_t fdd_hw_sim = {
-	"simulated", SIM_HZ, sim_open, sim_close, sim_select, sim_motor, sim_side, sim_dens, sim_step, sim_inputs,
+	"simulated", SIM_HZ, SIM_WHZ, SIM_SEG, sim_open, sim_close, sim_select, sim_motor, sim_side, sim_dens, sim_step, sim_inputs,
 	sim_wait_index, sim_capture, sim_write, sim_now, sim_sleep
 };

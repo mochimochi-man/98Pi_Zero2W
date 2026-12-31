@@ -140,12 +140,12 @@ static void reset_cpu(void)
 static void (*const s_dev_reset[])(const Pc98Settings *) = {
     sysctl_reset, cgwin_reset, crtc_reset, dma_reset, gdc_reset, fdc_reset, kbd_reset, pic_reset,
     ppi_reset, rtc_reset, pit_reset, mouse_reset,
-    sasi_reset, ide_reset, artic_reset, egc_reset
+    sasi_reset, ide_reset, artic_reset, egc_reset, pegc_reset
 };
 static void (*const s_dev_bind[])(void) = {
     sysctl_bind, cgwin_bind, crtc_bind, dma_bind, gdc_bind, fdc_bind, kbd_bind, pic_bind,
     ppi_bind, rtc_bind, pit_bind, mouse_bind,
-    sasi_bind, ide_bind, artic_bind, egc_bind
+    sasi_bind, ide_bind, artic_bind, egc_bind, pegc_bind
 };
 static void reset_io(void)
 {

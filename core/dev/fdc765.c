@@ -151,6 +151,11 @@ static int motor_on(void)
 	return !(F.iface & 0x04) || (F.ctrl & 0x08) != 0;
 }
 
+int fdc_motor_running(void)
+{
+	return motor_on();
+}
+
 static void motor_check(int was_on)
 {
 	const UINT64 t = now();

@@ -16,9 +16,13 @@
 #include "fast16.h"
 #include "purge.h"
 #include "alu.h"
+#include "shift386.h"
+#include "muldiv386.h"
+#include "bits386.h"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-const-variable"
 #include "clock_tables.inc"
+#include "clock_tables386.inc"   /* the mini loop's 386 forms (fast16_mini.inc m_386) price themselves as clocks_ib does */
 /* stage 21: the mini loop in RISC-V assembly (fast16_mini_rv.S, its own loop: the C mini handlers it lacks run one
  * instruction at a time through f16x_cone); -DPC98_FAST16_CMINI keeps the C ones. F16_ASM: the C handlers the
  * assembly has are left out. */
@@ -306,6 +310,43 @@ static inline unsigned f_dec8(unsigned a, unsigned *fl)
           (a == 0x80u ? F_OF : 0u);
     return r;
 }
+/* 32-bit ALU for the 386 instructions (menu 2): same results as pc98_cpu_alu386. aop 0..7 as in the opcode
+ * (ADD OR ADC SBB AND SUB XOR CMP). OR/AND/XOR: CF=OF=0, AF kept. */
+static inline uint32_t f_alu32(unsigned aop, uint32_t a, uint32_t b, unsigned *fl)
+{
+    const unsigned f = *fl;
+    uint32_t r, cf, of;
+    if (aop == 1u || aop == 4u || aop == 6u) {
+        r = aop == 1u ? a | b : aop == 4u ? a & b : a ^ b;
+        *fl = (f & ~(unsigned)(F_CF | F_PF | F_ZF | F_SF | F_OF)) | par_tab[r & 255u] | (r ? 0u : F_ZF) | ((r >> 24) & F_SF);
+        return r;
+    }
+    if (aop == 0u || aop == 2u) {
+        const uint64_t s = (uint64_t)a + b + (aop == 2u ? (f & F_CF) : 0u);
+        r = (uint32_t)s; cf = (uint32_t)(s >> 32); of = (~(a ^ b) & (a ^ r)) >> 31;
+    } else {
+        const uint64_t sub = (uint64_t)b + (aop == 3u ? (f & F_CF) : 0u);
+        r = (uint32_t)((uint64_t)a - sub); cf = (uint64_t)a < sub; of = ((a ^ b) & (a ^ r)) >> 31;
+    }
+    *fl = (f & ~(unsigned)F_ARITH) | cf | ((a ^ b ^ r) & F_AF) | par_tab[r & 255u] | (r ? 0u : F_ZF) | ((r >> 24) & F_SF) | (of ? F_OF : 0u);
+    return r;
+}
+/* INC / DEC (CF kept) and NEG, 32-bit */
+static inline uint32_t f_incdec32(unsigned dec, uint32_t a, unsigned *fl)
+{
+    const uint32_t r = dec ? a - 1u : a + 1u;
+    const unsigned of = dec ? a == 0x80000000u : a == 0x7fffffffu;
+    *fl = (*fl & ~(unsigned)(F_ARITH & ~F_CF)) | ((a ^ 1u ^ r) & F_AF) | par_tab[r & 255u] | (r ? 0u : F_ZF) | ((r >> 24) & F_SF) | (of ? F_OF : 0u);
+    return r;
+}
+static inline uint32_t f_neg32(uint32_t v, unsigned *fl)
+{
+    const uint32_t r = 0u - v;
+    *fl = (*fl & ~(unsigned)F_ARITH) | (v != 0u) | ((v ^ r) & F_AF) | par_tab[r & 255u] | (r ? 0u : F_ZF) | ((r >> 24) & F_SF) |
+          (v == 0x80000000u ? F_OF : 0u);
+    return r;
+}
+
 /* Group-2 shifts/rotates, cnt >= 1 (op 0..5,7). Same results as the reference's
  * iterate-count-times loop, in closed form. */
 static inline __attribute__((always_inline)) unsigned f_shiftN(unsigned op, unsigned B, unsigned v, unsigned cnt, unsigned *fl);
@@ -679,6 +720,7 @@ static __attribute__((noinline)) int str1(Pc98Adapter *A, unsigned op, unsigned 
 
 
 static void optab_init(void);
+static int h_386_m286(F16Ctx *x);   /* fast16_body.inc: the 386 instructions, also run from the mini loop */
 #include "fast16_mini.inc"
 #if F16_ASM
 #include "fast16_rv.h"

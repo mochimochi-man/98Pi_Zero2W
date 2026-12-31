@@ -60,6 +60,7 @@ extern Gdc g_ggdc;		/* graphics, the slave */
 #define GDC_AL(g)	((((UINT)(g)->sync[6] | (((UINT)(g)->sync[7] & 3) << 8)) - 1) % 1024 + 1)	/* active lines */
 #define GDC_VBP(g)	((UINT)(g)->sync[7] >> 2)
 #define GDC_LR(g)	((UINT)(g)->cchar[0] & 0x1f)			/* lines per character row - 1 */
+#define GDC_IM(g, p)	(((g)->pram[(p) * 4 + 3] >> 6) & 1)		/* PRAM: the partition is an image area (IM) */
 #define GDC_FIG(g, i)	((UINT)(g)->figs[1 + 2 * (i)] | (((UINT)(g)->figs[2 + 2 * (i)] & 0x3f) << 8))	/* 0 DC 1 D 2 D2 3 D1 4 DM */
 #define GDC_SAD(g, p)	((UINT32)(g)->pram[(p) * 4] | ((UINT32)(g)->pram[(p) * 4 + 1] << 8) | (((UINT32)(g)->pram[(p) * 4 + 2] & 3) << 16))
 #define GDC_LEN(g, p)	(((UINT)(g)->pram[(p) * 4 + 2] >> 4) | (((UINT)(g)->pram[(p) * 4 + 3] & 0x3f) << 4))
@@ -147,6 +148,7 @@ void	crtc_bind(void);
 #define VMAP_RMW	0x04
 #define VMAP_GRCG	0x08
 #define VMAP_EPLANE	0x10
+#define VMAP_PEGC	0x20		/* the 256-colour mode: the PEGC's windows and registers (pegc.c) */
 
 void	vram_reset(void);
 REG8	gvram_rd8_0(UINT32 a);
@@ -183,6 +185,46 @@ REG16	egc_rd16(UINT32 a);
 void	egc_wr8(UINT32 a, REG8 v);
 void	egc_wr16(UINT32 a, REG16 v);
 void	egc_gdc_dot(UINT page, UINT32 plane_off, UINT16 bits);	/* the graphics GDC sets dots through the EGC */
+
+/* ======================================================================== the PC-9821 256-colour graphics (pegc.c) */
+
+#define PEGC_VRAM	0x80000u	/* 512 KB, a byte a dot */
+typedef struct {
+	UINT8	on;			/* 6Ah 21h: the 256-colour mode */
+	UINT8	one_screen;		/* 6Ah 69h: one screen of 480 lines (else two of 400, 256 KB each) */
+	UINT8	khz31;			/* 9A8h bit 0 */
+	UINT8	linear;			/* E0102h bit 0: the VRAM at F00000h-F7FFFFh too */
+	UINT8	bank[2];		/* E0004h, E0006h: the 32 KB banks at A8000h and B0000h */
+	UINT8	pal_index;		/* A8h */
+	UINT8	pal[256][3];		/* AAh G, ACh R, AEh B, 8 bits each */
+	UINT8	reg[0x200];		/* E0000h-E01FFh as written */
+	UINT8	latch[32];		/* plane access: the dots of the last VRAM read (the source when E0108h bit 8 is 0) */
+	UINT8	pat[32];		/* plane access: the pattern register, a colour a dot */
+} Pegc;
+extern Pegc g_pegc;
+extern UINT8 g_vram256[PEGC_VRAM];
+
+void	pegc_reset(const struct Pc98Settings *cfg);
+void	pegc_bind(void);
+int	pegc_mode_w(REG8 v);			/* port 6Ah: 1 when the command was the PEGC's */
+void	pegc_pal_w(UINT k, REG8 v);		/* palette ports A8h + 2k */
+REG8	pegc_pal_r(UINT k);
+void	pegc_palette(void);
+void	pegc_take_dirty(UINT8 *blocks);		/* PEGC_VRAM >> 10 bytes */
+void	pegc_compose(UINT8 *fb, int stride, int lines, const UINT8 *text, const UINT8 *dirty, const UINT8 *blocks, int all, const UINT16 *tpal);
+int	pegc_changed(void);
+REG8	pegc_bank_rd8(UINT32 a);
+REG16	pegc_bank_rd16(UINT32 a);
+void	pegc_bank_wr8(UINT32 a, REG8 v);
+void	pegc_bank_wr16(UINT32 a, REG16 v);
+REG8	pegc_reg_rd8(UINT32 a);
+REG16	pegc_reg_rd16(UINT32 a);
+void	pegc_reg_wr8(UINT32 a, REG8 v);
+void	pegc_reg_wr16(UINT32 a, REG16 v);
+REG8	pegc_lin_rd8(UINT32 a);
+REG16	pegc_lin_rd16(UINT32 a);
+void	pegc_lin_wr8(UINT32 a, REG8 v);
+void	pegc_lin_wr16(UINT32 a, REG16 v);
 
 /* ======================================================================== CG ROM (cgrom.c) */
 

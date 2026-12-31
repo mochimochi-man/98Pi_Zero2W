@@ -161,6 +161,15 @@ int main(int argc, char **argv)
 	}
 	printf("drive 1: 3 sectors written on C5 H1 and found on the disk\n");
 
+	/* the same sector twice before it reaches the disk (DOS writes a FAT sector, then again): the disk gets the second */
+	get_track(0, 6, 0, FDR_RPM360, &t);
+	for (k = 0; k < 1024; k++) buf[k] = (uint8_t)(k * 3 + 1);
+	CHECK(fdr_write_sector(0, 6, 0, find(&t, 2), buf, 1024, 0) == FDR_OK, "C6 R2 first write");
+	CHECK(fdr_write_sector(0, 6, 0, find(&t, 2), nw[2], 1024, 0) == FDR_OK, "C6 R2 second write");
+	fdr_wait_idle();
+	CHECK(fdd_hw_sim_save(0, saved) == 0, "save after the double write");
+	CHECK(file_cmp_sector(saved, 8, 3, 6, 0, 2, nw[2]) == 0, "C6 R2: not the second write on the disk");
+
 	/* a deleted-data write */
 	get_track(0, 20, 0, FDR_RPM360, &t);
 	CHECK(fdr_write_sector(0, 20, 0, find(&t, 4), nw[0], 1024, 1) == FDR_OK, "deleted write");

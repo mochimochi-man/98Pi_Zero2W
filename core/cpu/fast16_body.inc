@@ -18,6 +18,7 @@
 #define h_grp F16N(h_grp)
 #define h_bcd F16N(h_bcd)
 #define h_str F16N(h_str)
+#define h_386 F16N(h_386)
 #define pc98_fast16_run_m F16N(pc98_fast16_run)
 
 /* ---- out-of-line opcode handlers: return 0 = executed (see x->nip, clk, ...), 1 = refused ---- */
@@ -459,6 +460,263 @@ str_done:
     NEXT;
     H_END();
 }
+
+/* 80386 instructions in real mode (menu 2): the 66h operand-size forms with 16-bit addresses, and the 0F forms
+ * Jcc near, SETcc, MOVZX/MOVSX, IMUL r,r/m, SHLD/SHRD. Same results as pc98_cpu_extension386 (execute386.c),
+ * the clocks are the reference step's (pc98_adapt_clocks). Everything else, and every case the reference
+ * would fault on or leave unsupported, is handed back before anything changes. The dispatcher only sends
+ * code that sits in RAM or the HMA (the instruction may be up to 14 bytes long). */
+#define IMM32() (n += 4, (uint32_t)p[n - 4] | ((uint32_t)p[n - 3] << 8) | ((uint32_t)p[n - 2] << 16) | ((uint32_t)p[n - 1] << 24))
+#define R32(i) ((uint32_t)r[(i)] | ((uint32_t)hi[(i)] << 16))
+#define W32(i, v) do { const uint32_t w32_ = (uint32_t)(v); r[(i)] = (uint16_t)w32_; hi[(i)] = (uint16_t)(w32_ >> 16); } while (0)
+/* a dword in memory is two word accesses, low word first (as read_value386 / write_value386) */
+#define RDD(a, out) do { const uint32_t rdd_a = (a); const uint32_t rdd_l = RDW(rdd_a); const uint32_t rdd_h = RDW(rdd_a + 2u); (out) = rdd_l | (rdd_h << 16); } while (0)
+#define WRD(a, v) do { const uint32_t wrd_a = (a), wrd_v = (uint32_t)(v); WRW(wrd_a, wrd_v & 0xffffu); WRW(wrd_a + 2u, wrd_v >> 16); } while (0)
+#define RM32(out) do { if (mem) RDD(lin, out); else (out) = R32(rm); } while (0)
+#define PUT_RM32(v) do { if (mem) WRD(lin, (v)); else W32(rm, (v)); } while (0)
+#define X_NEXT do { nip = (ip0 + n) & 0xffffu; goto x_done; } while (0)
+#define X_JUMP(t) do { nip = (unsigned)(t) & 0xffffu; goto x_done; } while (0)
+__attribute__((optimize("jump-tables", "tree-switch-conversion"))) static __attribute__((noinline)) int h_386(F16Ctx *x)
+{
+    H_LOAD();
+    uint16_t *const hi = A->s.high;
+    const unsigned cx0 = r[1];
+    unsigned o32 = 0, sec = 0, mem = 0, dseg = SG_DS, sz = 4;
+    uint32_t f32, v, res;
+    uint8_t ib[8];
+    memcpy(ib, p, 8);   /* the clocks are classified from the bytes as fetched */
+    if (!ext) BAIL();
+    if (op == 0x66) {
+        o32 = 1;
+        for (;;) {
+            const unsigned q = p[n];
+            if (q == 0x26u || q == 0x2eu || q == 0x36u || q == 0x3eu) ovr = (q >> 3) & 3u;
+            else if (q != 0x66u) break;
+            if (++n > 5u) BAIL();
+        }
+        op = p[n++];
+    }
+    if (rep) BAIL();
+    if (op == 0x0f) {
+        sec = p[n++];
+        if (sec >= 0x80u && sec <= 0x8fu) {   /* Jcc near */
+            const uint32_t d = o32 ? IMM32() : IMM16();
+            if (cond_true(sec & 15u, fl)) {
+                uint32_t t = (uint32_t)((ip0 + n) & 0xffffu) + d;
+                if (!o32) t &= 0xffffu;
+                else if (t > 0xffffu) BAIL();   /* #GP: the reference raises it */
+                X_JUMP(t);
+            }
+            X_NEXT;
+        }
+        if (!((sec >= 0x90u && sec <= 0x9fu) || sec == 0xa4u || sec == 0xa5u || sec == 0xacu || sec == 0xadu || sec == 0xafu ||
+              sec == 0xb6u || sec == 0xb7u || sec == 0xbeu || sec == 0xbfu)) BAIL();
+    } else {
+        if (!o32) BAIL();
+        if (!((op < 0x40u && ((op & 7u) == 1u || (op & 7u) == 3u)) || op == 0x69u || op == 0x6bu || op == 0x81u || op == 0x83u ||
+              op == 0x85u || op == 0x87u || op == 0x89u || op == 0x8bu || op == 0x8du || op == 0xc1u || op == 0xc7u || op == 0xd1u ||
+              op == 0xd3u || op == 0xf7u || op == 0xffu)) goto no_modrm;
+    }
+    {   /* ModR/M, 16-bit addressing */
+        const unsigned mb = p[n++];
+        mod = mb >> 6; reg = (mb >> 3) & 7u; rm = mb & 7u;
+        if (mod != 3u) { ea = ea_calc(r, mod, rm, p, &n, &dseg); lin = c->base[ovr != 4 ? ovr : dseg] + ea; mem = 1; }
+    }
+    if (op == 0x0f) {
+        switch (sec) {
+        case 0xb6: case 0xbe:
+            v = mem ? RDB(lin) : GET8(rm);
+            if (sec == 0xbeu && (v & 0x80u)) v |= 0xffffff00u;
+            if (o32) W32(reg, v); else r[reg] = (uint16_t)v;
+            X_NEXT;
+        case 0xb7: case 0xbf:
+            if (!o32 || (mem && ea > 0xfffeu)) BAIL();
+            v = mem ? RDW(lin) : r[rm];
+            if (sec == 0xbfu && (v & 0x8000u)) v |= 0xffff0000u;
+            W32(reg, v);
+            X_NEXT;
+        case 0xaf: {
+            if (o32) {
+                uint32_t lo, hi2;
+                if (mem && ea > 0xfffcu) BAIL();
+                RM32(v);
+                f32 = fl; (void)pc98_cpu_muldiv386(5, R32(reg), 0, v, &f32, &lo, &hi2); fl = f32 & 0xffffu;
+                W32(reg, lo);
+            } else {
+                uint16_t lf = (uint16_t)fl, ax, dx;
+                if (mem && ea > 0xfffeu) BAIL();
+                v = mem ? RDW(lin) : r[rm];
+                (void)pc98_cpu_muldiv(5, 16, r[reg], 0, (uint16_t)v, &lf, &ax, &dx); fl = lf;
+                r[reg] = ax;
+            }
+            X_NEXT;
+        }
+        case 0xa4: case 0xa5: case 0xac: case 0xad: {
+            const unsigned bits = o32 ? 32u : 16u, count = (sec & 1u) ? (r[1] & 255u) : IMM8(), amount = count & 31u;
+            uint32_t other, val = 0;
+            if (amount >= bits || (mem && ea > 0x10000u - bits / 8u)) BAIL();
+            other = o32 ? R32(reg) : r[reg];
+            if (mem) { if (o32) RDD(lin, val); else val = RDW(lin); }
+            else val = o32 ? R32(rm) : r[rm];
+            f32 = fl; (void)pc98_cpu_double_shift386(sec >= 0xacu, bits, val, other, count, &f32, &res); fl = f32 & 0xffffu;
+            if (amount) {
+                if (o32) PUT_RM32(res);
+                else if (mem) WRW(lin, res);
+                else r[rm] = (uint16_t)res;
+            }
+            X_NEXT;
+        }
+        default: {   /* 90..9F SETcc */
+            const unsigned b = (unsigned)cond_true(sec & 15u, fl);
+            if (mem) WRB(lin, b); else SET8(rm, b);
+            X_NEXT;
+        }
+        }
+    }
+    sz = 4;
+    if (mem && op != 0x8du && ea > 0x10000u - sz) BAIL();
+    switch (op) {
+    case 0x69: case 0x6b: {
+        uint32_t lo, hi2;
+        const uint32_t imm = op == 0x69u ? IMM32() : (uint32_t)(int32_t)(int8_t)IMM8();
+        RM32(v);
+        f32 = fl; (void)pc98_cpu_muldiv386(5, v, 0, imm, &f32, &lo, &hi2); fl = f32 & 0xffffu;
+        W32(reg, lo);
+        X_NEXT;
+    }
+    case 0x81: case 0x83: {
+        const uint32_t imm = op == 0x81u ? IMM32() : (uint32_t)(int32_t)(int8_t)IMM8();
+        RM32(v);
+        res = f_alu32(reg, v, imm, &fl);
+        if (reg != 7u) PUT_RM32(res);
+        X_NEXT;
+    }
+    case 0x85: RM32(v); (void)f_alu32(4, v, R32(reg), &fl); X_NEXT;
+    case 0x87: {
+        const uint32_t a = R32(reg);
+        if (mem) BAIL();   /* the memory form locks the bus: the reference's */
+        W32(reg, R32(rm)); W32(rm, a);
+        X_NEXT;
+    }
+    case 0x89: v = R32(reg); PUT_RM32(v); X_NEXT;
+    case 0x8b: RM32(v); W32(reg, v); X_NEXT;
+    case 0x8d: if (!mem) BAIL(); W32(reg, ea); X_NEXT;   /* #UD for the register form */
+    case 0xc7: if (reg) BAIL(); v = IMM32(); PUT_RM32(v); X_NEXT;
+    case 0xc1: case 0xd1: case 0xd3: {
+        const unsigned count = op == 0xd1u ? 1u : op == 0xd3u ? (r[1] & 255u) : IMM8(), amount = count & 31u;
+        if (reg == 6u) BAIL();
+        RM32(v);
+        f32 = fl; res = pc98_cpu_shift386(reg, v, amount, &f32); fl = f32 & 0xffffu;
+        if (amount) PUT_RM32(res);
+        X_NEXT;
+    }
+    case 0xf7: {
+        const uint32_t imm = reg == 0u ? IMM32() : 0u;
+        if (reg == 1u) BAIL();
+        RM32(v);
+        if (reg >= 4u) {
+            uint32_t lo, hi2;
+            f32 = fl;
+            if (!pc98_cpu_muldiv386(reg, R32(0), R32(2), v, &f32, &lo, &hi2)) BAIL();   /* #DE: the reference raises it */
+            fl = f32 & 0xffffu;
+            W32(0, lo); W32(2, hi2);
+        } else if (reg == 0u) (void)f_alu32(4, v, imm, &fl);
+        else { res = reg == 2u ? ~v : f_neg32(v, &fl); PUT_RM32(res); }
+        X_NEXT;
+    }
+    case 0xff:
+        if (reg < 2u) { RM32(v); res = f_incdec32(reg, v, &fl); PUT_RM32(res); X_NEXT; }
+        if (reg == 6u) {
+            if (sp - 1u < 3u) BAIL();
+            RM32(v);
+            sp = (sp - 4u) & 0xffffu; WRD(SSB + sp, v); r[4] = (uint16_t)sp;
+            X_NEXT;
+        }
+        BAIL();
+    default: {   /* ALU r/m32,r32 and r32,r/m32 */
+        const unsigned aop = op >> 3;
+        const uint32_t rv = R32(reg);
+        RM32(v);
+        if (op & 2u) { res = f_alu32(aop, rv, v, &fl); if (aop != 7u) W32(reg, res); }
+        else { res = f_alu32(aop, v, rv, &fl); if (aop != 7u) PUT_RM32(res); }
+        X_NEXT;
+    }
+    }
+no_modrm:
+    switch (op) {
+    case 0x05: case 0x0d: case 0x15: case 0x1d: case 0x25: case 0x2d: case 0x35: case 0x3d: {
+        const uint32_t imm = IMM32();
+        res = f_alu32(op >> 3, R32(0), imm, &fl);
+        if ((op >> 3) != 7u) W32(0, res);
+        X_NEXT;
+    }
+    case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
+    case 0x48: case 0x49: case 0x4a: case 0x4b: case 0x4c: case 0x4d: case 0x4e: case 0x4f:
+        W32(op & 7u, f_incdec32(op >= 0x48u, R32(op & 7u), &fl)); X_NEXT;
+    case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57:
+    case 0x68: case 0x6a:
+        v = op == 0x68u ? IMM32() : op == 0x6au ? (uint32_t)(int32_t)(int8_t)IMM8() : R32(op & 7u);
+        if (sp - 1u < 3u) BAIL();   /* SP 1..3: the reference's */
+        sp = (sp - 4u) & 0xffffu; WRD(SSB + sp, v); r[4] = (uint16_t)sp;
+        X_NEXT;
+    case 0x58: case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f:
+        if (sp > 0xfffcu) BAIL();
+        RDD(SSB + sp, v);
+        r[4] = (uint16_t)(sp + 4u);
+        W32(op & 7u, v);
+        X_NEXT;
+    case 0x60: {
+        uint32_t vals[8], a;
+        unsigned k;
+        if (sp - 1u < 31u) BAIL();
+        a = (sp - 32u) & 0xffffu;
+        if (a > 0xffe0u) BAIL();
+        for (k = 0; k < 8; k++) vals[k] = R32(7u - k);
+        for (k = 0; k < 8; k++) WRD(SSB + a + 4u * k, vals[k]);
+        r[4] = (uint16_t)a;
+        X_NEXT;
+    }
+    case 0x61: {
+        uint32_t vals[8];
+        unsigned k;
+        if (sp > 0xffe0u) BAIL();
+        for (k = 0; k < 8; k++) RDD(SSB + sp + 4u * k, vals[k]);
+        for (k = 0; k < 8; k++) if (7u - k != 4u) W32(7u - k, vals[k]);
+        r[4] = (uint16_t)(sp + 32u);
+        X_NEXT;
+    }
+    case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97: {
+        const uint32_t a = R32(0);
+        W32(0, R32(op & 7u)); W32(op & 7u, a);
+        X_NEXT;
+    }
+    case 0x98: hi[0] = (uint16_t)((r[0] & 0x8000u) ? 0xffffu : 0u); X_NEXT;
+    case 0x99: W32(2, (hi[0] & 0x8000u) ? 0xffffffffu : 0u); X_NEXT;
+    case 0xa1: case 0xa3: {
+        const unsigned off2 = IMM16();
+        const uint32_t a = c->base[ovr != 4 ? ovr : SG_DS] + off2;
+        if (off2 > 0xfffcu) BAIL();
+        if (op == 0xa1u) { RDD(a, v); W32(0, v); } else WRD(a, R32(0));
+        X_NEXT;
+    }
+    case 0xb8: case 0xb9: case 0xba: case 0xbb: case 0xbc: case 0xbd: case 0xbe: case 0xbf:
+        W32(op & 7u, IMM32()); X_NEXT;
+    default: BAIL();
+    }
+x_done:
+    clk = pc98_adapt_clocks(A, ib, n, ip0, cx0, nip, cx0 & 255u);
+    goto h_out;
+    H_END();
+}
+#undef IMM32
+#undef R32
+#undef W32
+#undef RDD
+#undef WRD
+#undef RM32
+#undef PUT_RM32
+#undef X_NEXT
+#undef X_JUMP
 
 /* ---- the dispatcher ---- */
 #undef BAIL
@@ -942,6 +1200,9 @@ next_insn:
         case 0xaa: case 0xab: case 0xac: case 0xad: case 0xae: case 0xaf:
             if (!rep && (op == 0xa4 || op == 0xa5 || (op >= 0xaa && op <= 0xad))) { int rv = str1(A, op, ovr, fl, (int32_t)(rem + off)); if (rv) { if (rv == 2) { if (remclk) rem = (int32_t)*remclk - off; else stop |= HARD; } clk = CLKN(); NEXT; } }
             h = h_str; break;
+        case 0x66: case 0x0f:   /* menu 2: the 386 instructions (code in RAM or the HMA only: up to 14 bytes are read) */
+            if (!ext || !(cs_lin <= 0xa3ff0u || (hma && cs_lin - 0x100000u <= 0xffefu))) goto bail;
+            h = h_386; break;
         default: goto bail;
         }
         x.A = A; x.p = p; x.hma = hma; x.lin = lin; x.cs_lin = cs_lin; x.rem = rem; x.off = off;
@@ -1046,6 +1307,7 @@ bail:
 #undef h_grp
 #undef h_bcd
 #undef h_str
+#undef h_386
 #undef pc98_fast16_run_m
 #undef H_LOAD
 #undef H_SAVE

@@ -3,7 +3,7 @@
  *
  * settings.h - what the menu chooses, kept in 98pi_zero2w.cfg (settings.c). Names, as the 98TAB5 kept them:
  *   biosfile fontfile hdd fdd0 fdd1 cd      file names ("" = none / the built-in one)
- *   cpumode    0 V30, 1 80286, 2 80286 + 386 instructions
+ *   cpumode    0 V30, 1 80286, 2 80386
  *   clkbase8   1 = the 8 MHz machine          multiple   CPU clock multiple
  *   scaler     picture size                   line200    200-line graphics: 0 dark, 1 doubled, 2 interpolated
  *   soundfx    0 Original, 2 Hall, 3 Synthesizer, 4 Orchestra

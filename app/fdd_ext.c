@@ -51,7 +51,8 @@ typedef struct {
 typedef struct {
 	uint8_t		c, h, r, n;
 	uint8_t		id_ok, data_ok, deleted, fm;
-	uint8_t		seen, no_data, dam_gap, pad;
+	uint8_t		seen, no_data, dam_gap;
+	uint8_t		nalt;
 	uint16_t	len;
 	uint16_t	pad2;
 	uint32_t	data_off;
@@ -68,6 +69,7 @@ typedef struct {
 	int		nsec;
 	int		loaded;
 	uint8_t		**ov;
+	uint8_t		*turn;
 } xd_trk;
 
 typedef struct {
@@ -105,6 +107,8 @@ static void free_track(xd_trk *t)
 		free(t->ov);
 		t->ov = NULL;
 	}
+	free(t->turn);
+	t->turn = NULL;
 	free(t->sec);
 	t->sec = NULL;
 	t->nsec = 0;
@@ -170,6 +174,7 @@ static int track_load(xd_drv *d, int drive, int trk)
 	t->sec = sec;
 	t->nsec = n;
 	t->ov = NULL;
+	t->turn = n > 0 ? (uint8_t *)calloc((size_t)n, 1) : NULL;
 	t->loaded = 1;
 	return n > 0;
 }
@@ -281,10 +286,22 @@ static int xd_read_data(fm_disk_t *fd, const fm_track_t *t, int idx, uint8_t *ds
 	xd_drv *d = drv_of(disk_drive(fd));
 	const int trk = t->cyl * 2 + t->head;
 
+	xd_trk *tr;
+	const xd_sec *p;
+
 	if (!d || trk < 0 || trk >= XD_TRACKS || idx < 0 || idx >= d->trk[trk].nsec) {
 		return -1;
 	}
-	return sector_bytes(d, &d->trk[trk], idx, dst, cap);
+	tr = &d->trk[trk];
+	p = &tr->sec[idx];
+	if (p->nalt && !p->data_ok && tr->turn && !(tr->ov && tr->ov[idx])) {
+		const uint32_t k = tr->turn[idx] % (p->nalt + 1u);
+		size_t n = cap < p->len ? cap : p->len;
+
+		tr->turn[idx] = (uint8_t)((k + 1u) % (p->nalt + 1u));
+		return at(d, p->data_off + k * p->len, dst, n) ? (int)n : -1;
+	}
+	return sector_bytes(d, tr, idx, dst, cap);
 }
 
 static int xd_write_data(fm_disk_t *fd, const fm_track_t *t, int idx, const uint8_t *src, size_t len)

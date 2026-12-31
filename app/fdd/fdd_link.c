@@ -4,10 +4,10 @@
  * fdd_link.c - FDD Link, the Pi's side. With the machine stopped, the USB port becomes one CDC ACM serial port
  * (VID 1D6B, PID 0104, bcdDevice 9801, "98Pi Zero2W FDD Link"; Windows binds its own usbser driver to it). The requests
  * of win/fddlink/98pi_fdd.h that come on it are run on the real drives through the drive manager (fdd_drive.c), one at
- * a time; 98pi_fddlink.exe on the PC passes them on from the named pipe \\.\pipe\98pi_fdd.
+ * a time; the emulator on the PC (98Windrose) opens the port itself.
  *
- * A gadget already on the port (the development link) is taken off for the time and put back afterwards, as the
- * reader modes do. */
+ * The port is set up when the drives are found and listened to while the machine runs: a request from the PC stops
+ * the machine and starts the link (see "the USB port" below). */
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -37,6 +37,9 @@
 
 static uint8_t *s_req, *s_ans, *s_data, *s_raw;
 static fdr_trackinfo_t s_ti;
+static p98_hdr_t s_pend;			/* a header the listener read before the link started (s_pend_have) */
+static int s_pend_have;
+static volatile int s_want_sd;			/* the PC asked for the card (P98_USB_SD): SD Card Reader Mode next */
 
 static int io_full(int fd, void *buf, size_t n, int writing, volatile int *quit)
 {
@@ -100,11 +103,13 @@ static size_t do_info(uint8_t *out)
 	memset(&inf, 0, sizeof(inf));
 	inf.version = P98_VERSION;
 	inf.ndrives = (uint8_t)fdr_count();
+	inf.features = P98_F_SD_READER;
 	for (i = 0; i < inf.ndrives && i < 2; i++) {
 		inf.drive[i].line = (uint8_t)(fdr_line_name(i)[2] - '0');
 		inf.drive[i].disk_in = (int8_t)fdr_disk_in(i);
 		inf.drive[i].write_protected = (uint8_t)fdr_protected(i);
 		inf.drive[i].changes = fdr_changes(i);
+		inf.drive[i].ready = (uint8_t)(fdr_ready(i) + 1);
 	}
 	memcpy(out, &inf, sizeof(inf));
 	return sizeof(inf);
@@ -116,7 +121,8 @@ static size_t do_read(const p98_read_req_t *q, uint8_t *out, uint8_t *status)
 	size_t raw_len = 0, off;
 	int r, k;
 
-	r = fdr_sync_read(q->drive, q->cyl, q->head, q->rpm ? FDR_RPM300 : FDR_RPM360, (q->flags & P98_READ_FRESH) != 0, &s_ti,
+	r = fdr_sync_read(q->drive, q->cyl, q->head, q->rpm ? FDR_RPM300 : FDR_RPM360,
+			  ((q->flags & P98_READ_FRESH) ? FDR_READ_FRESH : 0) | ((q->flags & P98_READ_NOKEEP) ? FDR_READ_NOKEEP : 0), &s_ti,
 			  s_data, DATA_CAP, (q->flags & P98_READ_RAW) ? s_raw : NULL, RAW_CAP, &raw_len);
 	*status = status_of(r);
 	if (r != FDR_OK) {
@@ -140,7 +146,8 @@ static size_t do_read(const p98_read_req_t *q, uint8_t *out, uint8_t *status)
 		o.r = s->r;
 		o.n = s->n;
 		o.flags = (uint8_t)((s->id_ok ? P98_S_ID_OK : 0) | (s->data_ok ? P98_S_DATA_OK : 0) | (s->deleted ? P98_S_DELETED : 0) |
-				    (s->fm ? P98_S_FM : 0) | (s->no_data ? P98_S_NO_DATA : 0));
+				    (s->fm ? P98_S_FM : 0) | (s->no_data ? P98_S_NO_DATA : 0) |
+				    ((q->flags & P98_READ_ALT) && s_ti.nalt[k] && !s->data_ok ? P98_S_ALT : 0));
 		o.dam_gap = s->dam_gap;
 		o.data_len = s->len;
 		o.pos_us = s->pos_us;
@@ -153,6 +160,13 @@ static size_t do_read(const p98_read_req_t *q, uint8_t *out, uint8_t *status)
 	for (k = 0; k < s_ti.nsec; k++) {
 		memcpy(out + off, s_data + s_ti.sec[k].off, s_ti.sec[k].len);
 		off += s_ti.sec[k].len;
+	}
+	for (k = 0; (q->flags & P98_READ_ALT) && k < s_ti.nsec; k++) {	/* the other copies (P98_S_ALT) */
+		if (s_ti.nalt[k] && !s_ti.sec[k].data_ok) {
+			out[off++] = s_ti.nalt[k];
+			memcpy(out + off, s_data + s_ti.alt_off[k], (size_t)s_ti.nalt[k] * s_ti.sec[k].len);
+			off += (size_t)s_ti.nalt[k] * s_ti.sec[k].len;
+		}
 	}
 	memcpy(out + off, s_raw, raw_len);
 	return off + raw_len;
@@ -216,7 +230,11 @@ int fdd_link_serve(int fd, volatile int *quit)
 		uint8_t st = P98_OK;
 		int end = 0;
 
-		if (io_full(fd, &h, sizeof(h), 0, quit)) {
+		if (s_pend_have) {			/* the request that started the link: its header read by the listener */
+			h = s_pend;
+			s_pend_have = 0;
+		}
+		else if (io_full(fd, &h, sizeof(h), 0, quit)) {
 			return 0;
 		}
 		if (h.magic[0] != P98_MAGIC0 || h.magic[1] != P98_MAGIC1 || h.len > P98_MAX_PAYLOAD) {
@@ -251,8 +269,21 @@ int fdd_link_serve(int fd, volatile int *quit)
 		case P98_MOTOR_OFF:
 			fdr_motor_off();
 			break;
+		case P98_MOTOR:
+			if (h.len == 1) {
+				fdr_set_motor(s_req[0] != 0);
+			}
+			else {
+				st = P98_E_BADREQ;
+			}
+			break;
 		case P98_END:
 			fdr_wait_idle();
+			end = 1;
+			break;
+		case P98_USB_SD:			/* the link ends into SD Card Reader Mode */
+			fdr_wait_idle();
+			s_want_sd = 1;
 			end = 1;
 			break;
 		default:
@@ -275,12 +306,18 @@ int fdd_link_serve(int fd, volatile int *quit)
 	}
 }
 
-/* ---- the USB port ---- */
+/* ---- the USB port ----
+ * While the machine runs with the drives there, the port carries the FDD Link's serial port all the time, listened to
+ * (not read) by a thread: the first request from the PC stops the machine and the link serves it.  Nothing has to be
+ * done on the Pi to let the PC's emulator in.  With no gadget on the port (a release) it is a gadget of its own; with
+ * the development gadget there (network and console) the serial port is added to it, the way in staying up.  The
+ * port stays while the program starts again (after the link, a reset): it is found and used as it is. */
 
-static char s_saved[64];
-static int s_on, s_fd = -1;
-static volatile int s_quit, s_ended;
-static pthread_t s_thread;
+static char s_func[192];			/* the ACM function used */
+static char s_host[160];			/* the gadget it was added to, "" = G of its own */
+static int s_on, s_listening, s_fd = -1;
+static volatile int s_quit, s_ended, s_asked, s_lquit;
+static pthread_t s_thread, s_lthread;
 
 static int put(const char *path, const char *v)
 {
@@ -316,40 +353,6 @@ static int get(const char *path, char *buf, size_t size)
 	return 1;
 }
 
-static void unbind_current(void)
-{
-	DIR *d = opendir(GADGETS);
-	struct dirent *e;
-	char path[192], v[64];
-
-	s_saved[0] = '\0';
-	if (!d) {
-		return;
-	}
-	while ((e = readdir(d)) != NULL) {
-		if (e->d_name[0] == '.' || !strcmp(e->d_name, "fddlink")) {
-			continue;
-		}
-		snprintf(path, sizeof(path), GADGETS "/%.100s/UDC", e->d_name);
-		if (get(path, v, sizeof(v)) && v[0]) {
-			snprintf(s_saved, sizeof(s_saved), "%.63s", e->d_name);
-			put(path, "\n");
-		}
-	}
-	closedir(d);
-}
-
-static void remove_gadget(void)
-{
-	put(G "/UDC", "\n");
-	unlink(G "/configs/c.1/acm.fdd");
-	rmdir(FN);
-	rmdir(G "/configs/c.1/strings/0x409");
-	rmdir(G "/configs/c.1");
-	rmdir(G "/strings/0x409");
-	rmdir(G);
-}
-
 static int udc_name(char *out, size_t size)
 {
 	DIR *d = opendir("/sys/class/udc");
@@ -369,6 +372,205 @@ static int udc_name(char *out, size_t size)
 	return out[0] != '\0';
 }
 
+/* the gadget on the port other than ours ("" none) */
+static void bound_gadget(char *out, size_t size)
+{
+	DIR *d = opendir(GADGETS);
+	struct dirent *e;
+	char path[192], v[64];
+
+	out[0] = '\0';
+	if (!d) {
+		return;
+	}
+	while ((e = readdir(d)) != NULL) {
+		if (e->d_name[0] == '.' || !strcmp(e->d_name, "fddlink")) {
+			continue;
+		}
+		snprintf(path, sizeof(path), GADGETS "/%.100s/UDC", e->d_name);
+		if (get(path, v, sizeof(v)) && v[0]) {
+			snprintf(out, size, GADGETS "/%.100s", e->d_name);
+			break;
+		}
+	}
+	closedir(d);
+}
+
+static void remove_gadget(void)
+{
+	put(G "/UDC", "\n");
+	unlink(G "/configs/c.1/acm.fdd");
+	rmdir(FN);
+	rmdir(G "/configs/c.1/strings/0x409");
+	rmdir(G "/configs/c.1");
+	rmdir(G "/strings/0x409");
+	rmdir(G);
+}
+
+/* our serial port on the port: added to the gadget there, or a gadget of its own; kept if it is there already */
+static int port_up(const char *udc)
+{
+	char host[160], path[256], v[64];
+
+	bound_gadget(host, sizeof(host));
+	if (host[0]) {
+		snprintf(s_host, sizeof(s_host), "%s", host);
+		snprintf(s_func, sizeof(s_func), "%.150s/functions/acm.fdd", host);
+		snprintf(path, sizeof(path), "%.150s/configs/c.1/acm.fdd", host);
+		if (access(path, F_OK) == 0) {
+			return 1;
+		}
+		/* the PC tells this port from the gadget's console by the release 98.01 and the last interface */
+		snprintf(path, sizeof(path), "%.150s/UDC", host);
+		put(path, "\n");
+		mkdir(s_func, 0755);
+		snprintf(path, sizeof(path), "%.150s/configs/c.1/acm.fdd", host);
+		if (symlink(s_func, path) != 0 && errno != EEXIST) {
+			rmdir(s_func);
+		}
+		snprintf(path, sizeof(path), "%.150s/bcdDevice", host);
+		put(path, "0x9801");
+		snprintf(path, sizeof(path), "%.150s/UDC", host);
+		put(path, udc);
+		snprintf(path, sizeof(path), "%.150s/configs/c.1/acm.fdd", host);
+		return access(path, F_OK) == 0;
+	}
+	s_host[0] = '\0';
+	snprintf(s_func, sizeof(s_func), "%s", FN);
+	if (get(G "/UDC", v, sizeof(v)) && v[0]) {
+		return 1;
+	}
+	remove_gadget();
+	mkdir(G, 0755);
+	if (!put(G "/idVendor", "0x1d6b") || !put(G "/idProduct", "0x0104") || !put(G "/bcdDevice", "0x9801") ||
+	    !put(G "/bcdUSB", "0x0200")) {
+		remove_gadget();
+		return 0;
+	}
+	put(G "/bDeviceClass", "0xEF");
+	put(G "/bDeviceSubClass", "0x02");
+	put(G "/bDeviceProtocol", "0x01");
+	mkdir(G "/strings/0x409", 0755);
+	put(G "/strings/0x409/manufacturer", "98Pi Zero2W");
+	put(G "/strings/0x409/product", "98Pi Zero2W FDD Link");
+	put(G "/strings/0x409/serialnumber", "98PiFDD0001");
+	mkdir(G "/configs/c.1", 0755);
+	mkdir(G "/configs/c.1/strings/0x409", 0755);
+	put(G "/configs/c.1/strings/0x409/configuration", "FDD Link");
+	if (mkdir(FN, 0755) != 0 || symlink(FN, G "/configs/c.1/acm.fdd") != 0 || !put(G "/UDC", udc)) {
+		remove_gadget();
+		return 0;
+	}
+	return 1;
+}
+
+/* INFO is answered here with the machine running (the PC's emulator asks it to know how many drives to offer);
+ * any other request stops the machine: its header is kept for the link, which reads the rest */
+static void *listen_thread(void *arg)
+{
+	(void)arg;
+	while (!s_lquit) {
+		struct pollfd p;
+		p98_hdr_t h;
+
+		p.fd = s_fd;
+		p.events = POLLIN;
+		p.revents = 0;
+		if (poll(&p, 1, 200) <= 0 || !(p.revents & POLLIN)) {
+			continue;
+		}
+		if (io_full(s_fd, &h, sizeof(h), 0, &s_lquit)) {
+			break;
+		}
+		if (h.magic[0] != P98_MAGIC0 || h.magic[1] != P98_MAGIC1 || h.len > P98_MAX_PAYLOAD) {
+			tcflush(s_fd, TCIFLUSH);
+			continue;
+		}
+		if ((h.cmd == P98_INFO || h.cmd == P98_USB_SD) && h.len == 0) {
+			uint8_t ans[sizeof(p98_hdr_t) + sizeof(p98_info_t)];
+			p98_hdr_t a;
+
+			a.magic[0] = P98_MAGIC0;
+			a.magic[1] = P98_MAGIC1;
+			a.cmd = h.cmd;
+			a.status = P98_OK;
+			a.seq = h.seq;
+			a.len = (h.cmd == P98_INFO) ? (uint32_t)do_info(ans + sizeof(a)) : 0;
+			memcpy(ans, &a, sizeof(a));
+			if (io_full(s_fd, ans, sizeof(a) + a.len, 1, &s_lquit)) {
+				break;
+			}
+			if (h.cmd == P98_USB_SD) {	/* the machine stops and the card goes to the PC */
+				s_want_sd = 1;
+				break;
+			}
+			continue;
+		}
+		s_pend = h;
+		s_pend_have = 1;
+		s_asked = 1;			/* a request waits: the rest of it left there for the link to read */
+		break;
+	}
+	return NULL;
+}
+
+int fdd_link_listen(void)
+{
+	char udc[64], port[16], tty[288];
+	struct termios tio;
+	int i;
+
+	if (s_listening) {
+		return 1;
+	}
+	if (!fdr_board() || !fdr_count()) {
+		return 0;
+	}
+	if (access(GADGETS, F_OK) != 0) {
+		mount("none", "/sys/kernel/config", "configfs", 0, NULL);
+	}
+	if (access(GADGETS, F_OK) != 0 || !udc_name(udc, sizeof(udc)) || !port_up(udc)) {
+		pal_log("fdd link: no USB serial port\n");
+		return 0;
+	}
+	snprintf(tty, sizeof(tty), "%.180s/port_num", s_func);
+	if (!get(tty, port, sizeof(port))) {
+		return 0;
+	}
+	snprintf(tty, sizeof(tty), "/dev/ttyGS%s", port);
+	for (i = 0; i < 200 && (s_fd = open(tty, O_RDWR | O_NOCTTY)) < 0; i++) {
+		usleep(10000);
+	}
+	if (s_fd < 0) {
+		return 0;
+	}
+	if (tcgetattr(s_fd, &tio) == 0) {
+		cfmakeraw(&tio);
+		tcsetattr(s_fd, TCSANOW, &tio);
+	}
+	s_asked = 0;
+	s_lquit = 0;
+	s_pend_have = 0;
+	if (pthread_create(&s_lthread, NULL, listen_thread, NULL)) {
+		close(s_fd);
+		s_fd = -1;
+		return 0;
+	}
+	s_listening = 1;
+	pal_log("fdd link: listening on %s\n", tty);
+	return 1;
+}
+
+int fdd_link_asked(void)
+{
+	return s_asked;
+}
+
+int fdd_link_sd_asked(void)
+{
+	return s_want_sd;
+}
+
 static void *serve_thread(void *arg)
 {
 	(void)arg;
@@ -385,68 +587,26 @@ static void wake(int sig)
 
 const char *fdd_link_start(void)
 {
-	char udc[64], port[16], tty[32];
-	struct termios tio;
 	struct sigaction sa;
-	int i;
 
 	if (!fdr_board() || !fdr_count()) {
 		return "No floppy drive is connected.";
 	}
-	if (access(GADGETS, F_OK) != 0) {
-		mount("none", "/sys/kernel/config", "configfs", 0, NULL);
-	}
-	if (access(GADGETS, F_OK) != 0 || !udc_name(udc, sizeof(udc))) {
-		return "This system has no USB device support.";
-	}
-	unbind_current();
-	remove_gadget();
-	mkdir(G, 0755);
-	if (!put(G "/idVendor", "0x1d6b") || !put(G "/idProduct", "0x0104") || !put(G "/bcdDevice", "0x9801") ||
-	    !put(G "/bcdUSB", "0x0200")) {
-		remove_gadget();
+	if (!s_listening && !fdd_link_listen()) {
 		return "The USB function cannot be set up.";
 	}
-	put(G "/bDeviceClass", "0xEF");
-	put(G "/bDeviceSubClass", "0x02");
-	put(G "/bDeviceProtocol", "0x01");
-	mkdir(G "/strings/0x409", 0755);
-	put(G "/strings/0x409/manufacturer", "98Pi Zero2W");
-	put(G "/strings/0x409/product", "98Pi Zero2W FDD Link");
-	put(G "/strings/0x409/serialnumber", "98PiFDD0001");
-	mkdir(G "/configs/c.1", 0755);
-	mkdir(G "/configs/c.1/strings/0x409", 0755);
-	put(G "/configs/c.1/strings/0x409/configuration", "FDD Link");
-	if (mkdir(FN, 0755) != 0 || symlink(FN, G "/configs/c.1/acm.fdd") != 0 || !get(FN "/port_num", port, sizeof(port)) ||
-	    !put(G "/UDC", udc)) {
-		remove_gadget();
-		return "The USB function cannot be set up.";
-	}
-	snprintf(tty, sizeof(tty), "/dev/ttyGS%s", port);
-	for (i = 0; i < 200 && (s_fd = open(tty, O_RDWR | O_NOCTTY)) < 0; i++) {
-		usleep(10000);
-	}
-	if (s_fd < 0) {
-		remove_gadget();
-		return "The USB function cannot be set up.";
-	}
-	if (tcgetattr(s_fd, &tio) == 0) {
-		cfmakeraw(&tio);
-		tcsetattr(s_fd, TCSANOW, &tio);
-	}
+	s_lquit = 1;
+	pthread_join(s_lthread, NULL);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = wake;
 	sigaction(SIGUSR2, &sa, NULL);
 	s_quit = 0;
 	s_ended = 0;
 	if (pthread_create(&s_thread, NULL, serve_thread, NULL)) {
-		close(s_fd);
-		s_fd = -1;
-		remove_gadget();
 		return "Out of memory.";
 	}
 	s_on = 1;
-	pal_log("fdd link: on %s\n", tty);
+	pal_log("fdd link: serving\n");
 	return NULL;
 }
 
@@ -455,23 +615,19 @@ int fdd_link_ended(void)
 	return s_ended;
 }
 
+/* the requests stop; the port stays for the program to listen on when it starts again */
 void fdd_link_stop(void)
 {
-	char path[192], udc[64];
-
 	if (!s_on) {
 		return;
 	}
 	s_quit = 1;
 	pthread_kill(s_thread, SIGUSR2);
 	pthread_join(s_thread, NULL);
+	fdr_wait_idle();
+	fdr_set_motor(0);			/* the PC's motor line is gone with it */
 	close(s_fd);
 	s_fd = -1;
-	fdr_wait_idle();
-	remove_gadget();
-	if (s_saved[0] && udc_name(udc, sizeof(udc))) {
-		snprintf(path, sizeof(path), GADGETS "/%s/UDC", s_saved);
-		put(path, udc);
-	}
+	s_listening = 0;
 	s_on = 0;
 }

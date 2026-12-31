@@ -138,6 +138,8 @@ static void row_fill(UINT8 *dst, UINT16 c)
 
 typedef struct {
 	UINT8	dirty[VIEW_LINES];
+	int	all;		/* the 256-colour graphics: everything again */
+	UINT8	blocks[PEGC_VRAM >> 10];	/* ... and the 1 KB blocks of its VRAM written */
 	const UINT8 *g, *t;
 	UINT8	*dst;
 	int	stride, lines, hideodd, line200;
@@ -170,6 +172,21 @@ static void compose_rows(const void *arg)
 	}
 }
 
+/* the 256-colour graphics (pegc.c) on the same path as the others: the host may run it on another thread */
+static void compose_pegc(const void *arg)
+{
+	const Job *j = (const Job *)arg;
+
+	if (j->g) pegc_compose(j->dst, j->stride, j->lines, j->t, j->dirty, j->blocks, j->all, s_tpal);
+	else {
+		int y;
+
+		for (y = 0; y < j->lines; y++) {
+			if (j->all || j->dirty[y]) row1(j->dst + (size_t)y * j->stride, j->t ? j->t + (size_t)y * SURFACE_WIDTH : g_tpix, s_tpal);
+		}
+	}
+}
+
 void compose_frame(int all)
 {
 	int width = 0, height = 0, stride = 0;
@@ -195,6 +212,21 @@ void compose_frame(int all)
 	if (lines > height) lines = height;
 	if (all && lines < DRAW_LINES && lines < height) {
 		for (y = lines; y < MIN(DRAW_LINES, height); y++) row_fill(fb + (size_t)y * stride, 0);
+	}
+	if (g_pegc.on) {			/* the 256-colour graphics: up to 480 lines, from the PEGC's VRAM */
+		lines = (int)g_geom.lines;
+		if (lines > SURFACE_HEIGHT) lines = SURFACE_HEIGHT;
+		if (lines > height) lines = height;
+		s_job.g = show_g ? g_vram256 : NULL;
+		s_job.t = show_t ? g_tpix : NULL;
+		s_job.dst = fb;
+		s_job.stride = stride;
+		s_job.lines = lines;
+		s_job.all = all;
+		pegc_take_dirty(s_job.blocks);
+		if (!(g_comp_async && g_comp_async(compose_pegc, &s_job))) compose_pegc(&s_job);
+		g_frames_composed++;
+		return;
 	}
 	s_job.g = show_g ? g_gpix[page] : NULL;
 	s_job.t = show_t ? g_tpix : NULL;
@@ -280,8 +312,9 @@ void video_frame(void)
 		g_vreq.compose = 1;
 	}
 	if (g_vreq.palette) {
-		g_vreq.palette = 0;
 		compose_palette();
+		if (g_pegc.on) pegc_palette();
+		g_vreq.palette = 0;
 		changed = 1;
 	}
 	if (page != s_shown_page) {
@@ -296,12 +329,13 @@ void video_frame(void)
 		g_vreq.text = 0;
 		changed = 1;
 	}
-	if (g_vreq.grph[page]) {
+	if (g_vreq.grph[page] && !g_pegc.on) {
 		grphview_draw(page, (g_vreq.grph[page] & VR_ALL) != 0);
 		g_vreq.grph[page] = 0;
 		g_vreq.grph[page ^ 1] |= VR_CHANGED;	/* the other page's marks were cleared only for this page */
 		changed = 1;
 	}
+	if (g_pegc.on && pegc_changed()) changed = 1;
 	if (changed || g_vreq.compose) {
 		const int all = g_vreq.compose;
 		g_vreq.compose = 0;

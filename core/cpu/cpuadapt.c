@@ -9,6 +9,7 @@
 #include <io.h>
 #include "cpuadapt.h"
 #include "fast16.h"
+#include "i386.h"
 #include "purge.h"
 #include "menu_reset.h"
 #include "real286.h"
@@ -123,6 +124,8 @@ static void adopt(Pc98Adapter *A, int cold)
     A->devrb = d_rb; A->devrw = d_rw; A->devwb = d_wb; A->devww = d_ww;
     A->vpage = bus_vram_write_mode; A->vrun = vram_store_run;
     bind_bus(A);
+    A->on386 = 0;
+    if (A->menu == 2) i386_reset(cold);   /* menu 2 starts in real mode on the 286 side; see to_i386 */
     if (cold) (void)pc98_cpu_menu_reset(A->menu, &A->mode, &A->s);
     else (void)pc98_cpu_menu_shut(A->menu, &A->mode, &A->s);
     pc98_adapt_mirror();
@@ -141,6 +144,7 @@ void pc98_adapt_mirror(void)
 {
     const Pc98Cpu16State *c = &g_cpuad.s.low;
     if (!g_cpuad.active) return;
+    if (g_cpuad.on386) { i386_mirror(&g_cpu.reg, &g_cpu.x386); return; }
     g_cpu.reg.ax = c->r[PC98_AX]; g_cpu.reg.cx = c->r[PC98_CX]; g_cpu.reg.dx = c->r[PC98_DX]; g_cpu.reg.bx = c->r[PC98_BX];
     g_cpu.reg.sp = c->r[PC98_SP]; g_cpu.reg.bp = c->r[PC98_BP]; g_cpu.reg.si = c->r[PC98_SI]; g_cpu.reg.di = c->r[PC98_DI];
     g_cpu.reg.es = c->seg[PC98_ES]; g_cpu.reg.cs = c->seg[PC98_CS]; g_cpu.reg.ss = c->seg[PC98_SS]; g_cpu.reg.ds = c->seg[PC98_DS];
@@ -157,10 +161,81 @@ void pc98_adapt_mirror(void)
 }
 unsigned pc98_adapt_is_ei(void)
 {
+    if (g_cpuad.on386) return i386_is_ei();
     return (g_cpuad.s.low.flags & 0x200u) != 0;
 }
-unsigned pc98_adapt_ax(void) { return g_cpuad.s.low.r[PC98_AX]; }
-unsigned pc98_adapt_msw(void) { return g_cpuad.mode.system.msw; }
+unsigned pc98_adapt_ax(void) { return g_cpuad.on386 ? i386_ax() : g_cpuad.s.low.r[PC98_AX]; }
+unsigned pc98_adapt_msw(void) { return g_cpuad.on386 ? i386_msw() : g_cpuad.mode.system.msw; }
+
+/* ---- menu 2: the 80386 ----
+ * Real-mode code runs on the 286 side with its 386 instructions (fast16: much faster than i386.c, and what most
+ * software runs in). Once PE is set, or an instruction the 286 side does not have comes, the CPU goes over to
+ * i386.c, which then holds it until it is back in plain real mode (64 KB segments at selector * 16, EIP below 64 KB,
+ * paging off, CPL 0, no IRQ waiting); that is looked at after each of its slices. */
+static void to_i386(Pc98Adapter *A)
+{
+    const Pc98Cpu16State *c = &A->s.low;
+    I386Real s;
+    unsigned i;
+
+    for (i = 0; i < 8; i++) s.r[i] = c->r[i] | ((uint32_t)A->s.high[i] << 16);
+    s.eip = c->ip;
+    s.fl = c->flags | ((uint32_t)A->s.flag_high << 16);
+    s.cr0 = A->mode.system.msw;
+    for (i = 0; i < 4; i++) {
+        s.sel[i] = c->seg[i];
+        s.base[i] = c->base[i];
+        s.limit[i] = A->mode.segments.cache[i].limit;
+        s.access[i] = A->mode.segments.cache[i].access;
+    }
+    for (i = 0; i < 2; i++) {
+        const Pc98ExtraSegmentCache386 *x = &A->s.extra[i];
+        const unsigned ok = x->initialized != 0;
+
+        s.sel[4 + i] = ok ? x->selector : 0;
+        s.base[4 + i] = ok ? x->base : 0;
+        s.limit[4 + i] = ok ? x->limit : 0xffffu;
+        s.access[4 + i] = ok ? x->access : 0x93u;
+    }
+    s.gdt_base = A->mode.segments.tables.gdt.base; s.gdt_lim = A->mode.segments.tables.gdt.limit;
+    s.idt_base = A->mode.interrupts.idt.base; s.idt_lim = A->mode.interrupts.idt.limit;
+    s.halted = c->halted;
+    i386_put_real(&s);
+    if (A->pending) { i386_interrupt(A->pending & 0xffu); A->pending = 0; }
+    A->on386 = 1;
+}
+/* 1: back on the 286 side */
+static int from_i386(Pc98Adapter *A)
+{
+    Pc98Cpu16State *c = &A->s.low;
+    I386Real s;
+    unsigned i;
+
+    if (!i386_get_real(&s)) return 0;
+    for (i = 0; i < 8; i++) { c->r[i] = (uint16_t)s.r[i]; A->s.high[i] = (uint16_t)(s.r[i] >> 16); }
+    c->ip = (uint16_t)s.eip;
+    c->flags = (uint16_t)s.fl;
+    A->s.flag_high = (uint16_t)(s.fl >> 16);
+    for (i = 0; i < 4; i++) {
+        c->seg[i] = s.sel[i];
+        c->base[i] = s.base[i];
+        A->mode.segments.cache[i] = (Pc98Descriptor286){ .base = s.base[i], .limit = 0xffffu, .access = (uint8_t)(i == PC98_CS ? 0x9bu : 0x93u) };
+        A->mode.segments.valid[i] = 1;
+    }
+    for (i = 0; i < 2; i++)
+        A->s.extra[i] = (Pc98ExtraSegmentCache386){ .base = s.base[4 + i], .selector = s.sel[4 + i], .limit = 0xffffu, .access = 0x93u, .initialized = 1, .valid = 1 };
+    A->mode.system.msw = (uint16_t)s.cr0;
+    A->mode.segments.tables.gdt.base = s.gdt_base; A->mode.segments.tables.gdt.limit = s.gdt_lim;
+    A->mode.interrupts.idt.base = s.idt_base; A->mode.interrupts.idt.limit = s.idt_lim;
+    c->halted = s.halted;
+    c->irq_inhibit = 0;
+    c->fault = (Pc98CpuFault16){0};
+    if (c->cpl_valid) c->cpl = 0;
+    A->pbus_valid = 0;
+    A->rep_valid = 0;
+    A->on386 = 0;
+    return 1;
+}
 
 /* ---- timing (old-compatible profile) ---- */
 #define MCOL(A) ((A)->menu ? 1u : 0u)   /* clock tables: 0 V30, 1 286 (menu 2 uses the 286 column) */
@@ -172,21 +247,21 @@ static int is_string(unsigned op)
 {
     return (op >= 0x6c && op <= 0x6f) || (op >= 0xa4 && op <= 0xa7) || (op >= 0xaa && op <= 0xaf);
 }
-/* ip0/cx0: state before the step. ip1: IP after it. */
-static unsigned clocks_of(Pc98Adapter *A, unsigned ip0, unsigned cx0, unsigned ip1, unsigned cl0)
+/* ib/nf: the instruction bytes (the first 8 of them) and how many were fetched. ip0/cx0: state before the step. ip1: IP after it. */
+static unsigned clocks_ib(Pc98Adapter *A, const uint8_t *ib, unsigned nf, unsigned ip0, unsigned cx0, unsigned ip1, unsigned cl0)
 {
-    unsigned m = MCOL(A), i = 0, rep = 0, o32 = 0, op, modrm, idx, clk, n = A->nfetch > 8 ? 8 : A->nfetch;
+    unsigned m = MCOL(A), i = 0, rep = 0, o32 = 0, op, modrm, idx, clk, n = nf > 8 ? 8 : nf;
     const unsigned m2 = A->menu == 2;
-    while (i < n && (is_prefix(A->ib[i]) || (m2 && A->ib[i] >= 0x64 && A->ib[i] <= 0x67))) {
-        if (A->ib[i] >= 0xf2) rep = A->ib[i];
-        else if (A->ib[i] == 0x66) o32 = 1;
+    while (i < n && (is_prefix(ib[i]) || (m2 && ib[i] >= 0x64 && ib[i] <= 0x67))) {
+        if (ib[i] >= 0xf2) rep = ib[i];
+        else if (ib[i] == 0x66) o32 = 1;
         i++;
     }
     if (i >= n) return 2;
-    op = A->ib[i];
-    modrm = (i + 1 < n) ? A->ib[i + 1] : 0;
+    op = ib[i];
+    modrm = (i + 1 < n) ? ib[i + 1] : 0;
     if (op == 0x0f) {
-        unsigned second = modrm; modrm = (i + 2 < n) ? A->ib[i + 2] : 0;
+        unsigned second = modrm; modrm = (i + 2 < n) ? ib[i + 2] : 0;
         idx = (second << 4) | (((modrm >> 3) & 7u) << 1) | ((modrm >> 6) != 3);
         if (m2) {
             if (second == 0x20 || second == 0x22) return second == 0x20 ? 6u : 10u;   /* MOV r32,CR0 / MOV CR0,r32: 386 PRM clocks */
@@ -211,14 +286,23 @@ static unsigned clocks_of(Pc98Adapter *A, unsigned ip0, unsigned cx0, unsigned i
     if ((op >= 0x70 && op <= 0x7f) || (op >= 0xe0 && op <= 0xe3)) {
         if (ip1 != (uint16_t)(ip0 + n)) clk += clock_taken[m][op];
     } else if (op == 0xc0 || op == 0xc1) {
-        clk += clock_shift[m][op & 1u] * (A->ib[n - 1] & 31u);
+        clk += clock_shift[m][op & 1u] * (ib[n - 1] & 31u);
     } else if (op == 0xd2 || op == 0xd3) {
         clk += clock_shift[m][2 + (op & 1u)] * (cl0 & 31u);
     } else if (op == 0xc8) {
-        unsigned level = (i + 3 < n ? A->ib[i + 3] : 0) & 31u;
+        unsigned level = (i + 3 < n ? ib[i + 3] : 0) & 31u;
         if (level) clk = 15u + ((level - 1u) * 9u) / 2u;
     }
     return clk;
+}
+static unsigned clocks_of(Pc98Adapter *A, unsigned ip0, unsigned cx0, unsigned ip1, unsigned cl0)
+{
+    return clocks_ib(A, A->ib, A->nfetch, ip0, cx0, ip1, cl0);
+}
+/* the same for an instruction the fast path ran (fast16.c: the 386 instructions) */
+unsigned pc98_adapt_clocks(Pc98Adapter *A, const uint8_t *ib, unsigned nf, unsigned ip0, unsigned cx0, unsigned ip1, unsigned cl0)
+{
+    return clocks_ib(A, ib, nf, ip0, cx0, ip1, cl0);
 }
 
 /* ---- stepping ---- */
@@ -299,7 +383,9 @@ enum Pc98StepResult pc98_adapt_step(unsigned *clocks)
         return PC98_STEP_OK;
     case PC98_STEP_SHUTDOWN: stop_machine(A, "286 shutdown"); return r;
     case PC98_STEP_WAITING: stop_machine(A, "WAIT busy"); return r;
-    default: stop_machine(A, "unsupported instruction"); return r;
+    default:
+        if (A->menu == 2) return r;   /* the 80386 of i386.c takes it (pc98_adapt_exec) */
+        stop_machine(A, "unsupported instruction"); return r;
     }
 }
 
@@ -320,6 +406,7 @@ static int try_irq(Pc98Adapter *A, unsigned vector)
 void pc98_adapt_interrupt(unsigned vector)
 {
     Pc98Adapter *A = &g_cpuad;
+    if (A->on386) { i386_interrupt(vector); return; }
     if (A->stopped) return;
     if (!try_irq(A, vector)) A->pending = vector | 0x100u;
 }
@@ -332,6 +419,12 @@ void pc98_adapt_exec(void)
     Pc98Adapter *A = &g_cpuad;
     unsigned dma;
     if (!A->active || A->stopped) { if (g_cpu.slice_left > 0) g_cpu.slice_left = -1; return; }
+    if (A->on386) {
+        i386_exec();
+        (void)from_i386(A);
+        pc98_adapt_mirror();
+        return;
+    }
     dma = g_dma_active != 0;
     A->rep_valid = 0;
 #ifndef PC98_FAST16_DISABLE
@@ -384,6 +477,13 @@ void pc98_adapt_exec(void)
             g_f16st.ref_n++; g_f16st.ref_op[refop_ & 255u]++;
 #endif
             r = pc98_adapt_step(&clk);
+            if (A->menu == 2 && (r == PC98_STEP_UNSUPPORTED || (r == PC98_STEP_OK && (A->mode.system.msw & 1u)))) {
+                if (r == PC98_STEP_OK) g_cpu.slice_left -= clk;   /* PE set (the instruction ran); else it runs again there */
+                to_i386(A);
+                if (g_cpu.slice_left > 0) i386_exec();
+                pc98_adapt_mirror();
+                return;
+            }
         }
         if (irqop && (A->s.low.flags & 0x200u) && pic_pending()) IRQ_END_SLICE();
 #ifndef PC98_FAST16_DISABLE
@@ -417,7 +517,7 @@ void cpu_state(SsCtx *c)
         uint8_t npx_busy;
         Pc98Table286 idt;
         Pc98Cpu386State s;
-        unsigned switched, menu, active, stopped, pending, rep_valid, nfetch, fast_ok, irqend;
+        unsigned switched, menu, active, stopped, pending, rep_valid, nfetch, fast_ok, irqend, on386;
         uint16_t rep_ip;
         uint8_t ib[8], stop_bytes[8];
         uint32_t stop_pc;
@@ -438,7 +538,7 @@ void cpu_state(SsCtx *c)
         a.msw = A->mode.system.msw; a.npx_busy = A->mode.system.npx_busy; a.idt = A->mode.interrupts.idt;
         a.s = A->s;
         a.switched = A->switched; a.menu = A->menu; a.active = A->active; a.stopped = A->stopped; a.pending = A->pending;
-        a.rep_valid = A->rep_valid; a.nfetch = A->nfetch; a.fast_ok = A->fast_ok; a.irqend = A->irqend;
+        a.rep_valid = A->rep_valid; a.nfetch = A->nfetch; a.fast_ok = A->fast_ok; a.irqend = A->irqend; a.on386 = A->on386;
         a.rep_ip = A->rep_ip; memcpy(a.ib, A->ib, 8); memcpy(a.stop_bytes, A->stop_bytes, 8);
         a.stop_pc = A->stop_pc; a.retired = A->retired;
     }
@@ -449,13 +549,14 @@ void cpu_state(SsCtx *c)
         A->mode.system.msw = a.msw; A->mode.system.npx_busy = a.npx_busy; A->mode.interrupts.idt = a.idt;
         A->s = a.s;
         A->switched = a.switched; A->menu = a.menu; A->active = a.active; A->stopped = a.stopped; A->pending = a.pending;
-        A->rep_valid = a.rep_valid; A->nfetch = a.nfetch; A->fast_ok = a.fast_ok; A->irqend = a.irqend;
+        A->rep_valid = a.rep_valid; A->nfetch = a.nfetch; A->fast_ok = a.fast_ok; A->irqend = a.irqend; A->on386 = a.on386;
         A->rep_ip = a.rep_ip; memcpy(A->ib, a.ib, 8); memcpy(A->stop_bytes, a.stop_bytes, 8);
         A->stop_pc = a.stop_pc; A->retired = a.retired;
         /* derived: the prepared bus and the fast loop's clock tables are built again when next needed */
         A->pbus_valid = 0;
         A->mck_mi = 0;
     }
+    i386_state(c);
     ss_blk(c, "MWTt", &g_memwait_tram, sizeof(g_memwait_tram));
     ss_blk(c, "MWTv", &g_memwait_vram, sizeof(g_memwait_vram));
     ss_blk(c, "MWTg", &g_memwait_grcg, sizeof(g_memwait_grcg));

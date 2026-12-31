@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) mochimochi-man / Uh
  *
- * fdd_drive.h - the real floppy drives on the 98FDD pHAT (up to two), run by a thread of their own.
+ * fdd_drive.h - the real floppy drives on the FDD Link (up to two), run by a thread of their own.
  *
  * The machine (fdd_phys.c) never waits for a drive: it asks for a track and gets it from the cache, or FDR_NOTREADY
  * (the read is queued; fdr_poll() says when something arrived). Writes and formats change the cache at once and go to
@@ -52,6 +52,8 @@ typedef struct {
 	uint32_t	rev_us;
 	uint32_t	cell_ns;
 	uint8_t		media_2hd;		/* the data rate is a 2HD one (cell about 1 us) */
+	uint8_t		nalt[FX_MAX_SECT];	/* data with a bad CRC read differently: that many more copies at alt_off */
+	uint32_t	alt_off[FX_MAX_SECT];
 } fdr_trackinfo_t;
 
 /* FDR_OK (info filled), FDR_NOTREADY (queued), FDR_NODISK (no disk / drive), FDR_ERROR */
@@ -66,12 +68,16 @@ int	fdr_format(int drv, int cyl, int head, int rot, int dd, int fm, const fx_fmt
 int	fdr_poll(void);
 
 /* ---- the PC link's view (blocks until done) ---- */
-int	fdr_sync_read(int drv, int cyl, int head, int rot, int fresh, fdr_trackinfo_t *info, uint8_t *data, size_t cap,
+#define FDR_READ_FRESH	0x01		/* read the disk now, not the cache */
+#define FDR_READ_NOKEEP	0x02		/* a track not cached before is not kept after (a disk image is made of it) */
+int	fdr_sync_read(int drv, int cyl, int head, int rot, int flags, fdr_trackinfo_t *info, uint8_t *data, size_t cap,
 		      uint8_t *raw, size_t raw_cap, size_t *raw_len);
 int	fdr_sync_write(int drv, int cyl, int head, int rot, uint8_t c, uint8_t h, uint8_t r, uint8_t n, int deleted,
 		       const uint8_t *data, size_t len);
 int	fdr_sync_format(int drv, int cyl, int head, int rot, int dd, int fm, const fx_fmt_sector_t *s, int nsect, int gap3);
 void	fdr_motor_off(void);
+void	fdr_set_motor(int on);			/* the machine's motor line (94h bit 3): the motor turns while on */
+int	fdr_ready(int drv);			/* READY: 1 / 0, -1 not known (motor off or coming up) */
 
 #ifdef __cplusplus
 }

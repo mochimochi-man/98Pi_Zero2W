@@ -74,6 +74,7 @@ void video_map_update(void)
 		else if (g_vid.grcg_mode & 0x40) m |= VMAP_RMW;
 	}
 	if (g_vid.mode2 & M2_ANALOG) m |= VMAP_EPLANE;
+	if (g_pegc.on) m |= VMAP_PEGC;
 	bus_set_vram_access(m);
 }
 
@@ -409,6 +410,7 @@ static void mode2_w(UINT port, REG8 v)
 	UINT8 bit;
 
 	(void)port;
+	if (pegc_mode_w(v)) return;		/* 20h/21h, 68h/69h: the 256-colour graphics */
 	if (v & 0xf8) return;
 	bit = (UINT8)(1u << ((v >> 1) & 3));
 	if (bit == M2_ANALOG && !g_vid.has_analog) return;
@@ -446,6 +448,10 @@ static void pal_w(UINT port, REG8 v)
 	static const UINT8 digital_entry[4] = { 3, 1, 2, 0 };	/* A8h AAh ACh AEh */
 	const UINT k = (port >> 1) & 3;
 
+	if (g_pegc.on) {
+		pegc_pal_w(k, v);
+		return;
+	}
 	if (g_vid.mode2 & M2_ANALOG) {
 		if (k == 0) g_vid.pal_index = v & 15;
 		else set_pal(&g_vid.ana[g_vid.pal_index][k - 1], v & 15, 15);	/* AAh G, ACh R, AEh B */
@@ -453,6 +459,12 @@ static void pal_w(UINT port, REG8 v)
 	else {
 		set_pal(&g_vid.digital[digital_entry[k]], (UINT8)v, 0x77);
 	}
+}
+
+/* the palette read back: the 256-colour palette only */
+static REG8 pal_r(UINT port)
+{
+	return g_pegc.on ? pegc_pal_r((port >> 1) & 3) : 0xff;
 }
 
 /* ---- reset ---- */
@@ -529,7 +541,7 @@ void gdc_bind(void)
 	static const io_out_fn t_out[8] = { t_param_w, t_cmd_w, vsync_irq_w, NULL, mode1_w, mode2_w, NULL, NULL };
 	static const io_in_fn t_in[8] = { t_status_r, t_data_r, NULL, NULL, NULL, NULL, NULL, NULL };
 	static const io_out_fn g_out[8] = { g_param_w, g_cmd_w, disp_page_w, access_page_w, pal_w, pal_w, pal_w, pal_w };
-	static const io_in_fn g_in[8] = { g_status_r, g_data_r, NULL, NULL, NULL, NULL, NULL, NULL };
+	static const io_in_fn g_in[8] = { g_status_r, g_data_r, NULL, NULL, pal_r, pal_r, pal_r, pal_r };
 
 	gdc_timing();
 	io_sys(0x60, 0xcf1, t_out, t_in, 8);

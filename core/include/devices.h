@@ -96,6 +96,7 @@ void	fdc_reset(const struct Pc98Settings *pConfig);
 void	fdc_bind(void);
 void	fdc_frame(void);		/* once per frame */
 void	fdc_resume(void);		/* try the waiting command again */
+int	fdc_motor_running(void);	/* the drive motors are on (94h bit 3, or always) */
 void	fdc_drive_changed(int drive, int ready);	/* a drive's ready line changed */
 
 /* ---- sasi_bind.c: the SASI and IDE hard disk interfaces ---- */

@@ -21,12 +21,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "fdd_drive.h"
 #include "fdd_phys.h"
 #include "pal.h"
 
 #define PH_DRIVES	2
 #define DOOR_FRAMES	30
+/* A PC-9801's drives turn all the time and answer a read within about 0.3 s; its BIOS gives up on a command after
+ * about 0.85 s (then resets the controller and reads again without a seek: "wrong cylinder").  A real drive here stops
+ * when idle and takes 1-2.5 s to come up, so a command held longer than STALL_AFTER_US stops the machine's time until
+ * the track is in (fdd_phys_stalled); STALL_MAX_US lets it go on if the drive never answers. */
+#define STALL_AFTER_US	600000u
+#define STALL_MAX_US	20000000u
 
 typedef struct {
 	int		pdrv;			/* real drive 0/1, -1 none */
@@ -36,6 +43,8 @@ typedef struct {
 	uint32_t	changes;
 	int		door_frames;		/* > 0: the door is shown open for that many frames */
 	int		nodisk;			/* 1: no disk found (the door is opened at the next tick), 2: shown open */
+	uint32_t	ahead;			/* fdr_changes() + 1 when track 0 was read ahead for the disk (0: not yet) */
+	int		ready;			/* the drive's READY as given to the machine: 1 / 0, -1 not yet */
 	uint8_t		wbuf[FX_SECT_MAX_LEN];	/* write_data, waiting for set_marks */
 	int		widx, wcyl, whead;
 	size_t		wlen;
@@ -43,7 +52,8 @@ typedef struct {
 
 static Slot s_slot[PH_DRIVES] = { { .pdrv = -1 }, { .pdrv = -1 } };
 static int s_running, s_init;
-static fdr_trackinfo_t s_info;
+static fdr_trackinfo_t s_info, s_ahead_info;
+static const fm_cfg_t s_default_cfg = { FM_MEDIA_2HD, FM_ROT_360 };	/* before the controller has set a drive */
 
 static Slot *slot_of(const fm_disk_t *d)
 {
@@ -145,6 +155,11 @@ static int ph_load_track(fm_disk_t *d, int cyl, int head, fm_track_t *out)
 	/* a data rate the controller is not set for: no ID is seen (a 1.2 MB disk read in the 1.44 MB mode) */
 	want = (cfg.media == FM_MEDIA_2HD) ? 1000 : 2000;
 	cell = true_cell(&s_info);
+	/* on the time of the turn the disk is made for: a drive of one speed reads a 360 rpm disk at 300 rpm, its cells
+	 * 1.2 times as long, and the controller (set for 360 rpm) reads that disk */
+	if (cell && s_info.rev_us) {
+		cell = (uint32_t)((uint64_t)cell * (rot_of(&cfg) == FDR_RPM360 ? 166667u : 200000u) / s_info.rev_us);
+	}
 	n = (cell && (cell * 100 < want * 92 || cell * 100 > want * 108)) ? 0 : s_info.nsec;
 	if (n > FM_MAX_SECTORS) {
 		n = FM_MAX_SECTORS;
@@ -299,6 +314,8 @@ static void forget_slot(int drv)
 	s->wlen = 0;
 	s->nodisk = 0;
 	s->door_frames = 0;
+	s->ahead = 0;
+	s->ready = -1;
 }
 
 static void on_eject(int drv)
@@ -390,6 +407,30 @@ void fdd_phys_started(void)
 	s_running = 1;
 }
 
+static uint64_t mono_us(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+int fdd_phys_stalled(void)
+{
+	static uint64_t since;
+	uint64_t held;
+
+	if (!fdc_waiting || !fdr_board()) {
+		since = 0;
+		return 0;
+	}
+	if (!since) {
+		since = mono_us();
+	}
+	held = mono_us() - since;
+	return held > STALL_AFTER_US && held < STALL_MAX_US;
+}
+
 void fdd_phys_tick(void)
 {
 	int i;
@@ -400,18 +441,64 @@ void fdd_phys_tick(void)
 	if (fdr_poll() && fdc_waiting) {
 		fdc_resume();
 	}
+	{
+		const int k = fdc_motor_running();
+
+		/* track 0 read ahead once the machine runs the motors: the first read of a disk also times the drive
+		 * (seconds), and the BIOS that waited that long for its first READ ID took the disk for single density */
+		for (i = 0; k && i < PH_DRIVES; i++) {
+			Slot *s = &s_slot[i];
+
+			if (s->pdrv >= 0 && s->disk && s->ahead != fdr_changes(s->pdrv) + 1u) {
+				const fm_cfg_t cfg = s->cfg_set ? s->cfg : s_default_cfg;
+
+				s->ahead = fdr_changes(s->pdrv) + 1u;
+				fdr_track(s->pdrv, 0, 0, rot_of(&cfg), &s_ahead_info);
+				fdr_track(s->pdrv, 0, 1, rot_of(&cfg), &s_ahead_info);
+			}
+		}
+	}
+	/* the drives' motors follow the machine's motor line (94h bit 3), as a PC-9801's do */
+	{
+		int any = 0;
+
+		for (i = 0; i < PH_DRIVES; i++) {
+			any |= s_slot[i].pdrv >= 0 && s_slot[i].disk != NULL;
+		}
+		fdr_set_motor(any && fdc_motor_running());
+	}
 	for (i = 0; i < PH_DRIVES; i++) {
 		Slot *s = &s_slot[i];
 		uint32_t ch;
+		int r;
 
 		if (s->pdrv < 0 || !s->disk) {
 			continue;
 		}
+		ch = fdr_changes(s->pdrv);
+		r = fdr_ready(s->pdrv);
+		if (r >= 0) {
+			/* The drive's own READY, as the machine's controller sees a real drive's: no disk (taken out) is
+			 * "not ready", one put in is ready again, and the controller polls the change into an interrupt */
+			if (ch != s->changes) {
+				s->changes = ch;
+				s->disk->cur_valid = 0;
+			}
+			s->nodisk = 0;
+			s->door_frames = 0;
+			if (r != s->ready) {
+				s->ready = r;
+				s->disk->cur_valid = 0;
+				drv_fd_door(i, !r);
+				fdc_drive_changed(i, r);
+			}
+			continue;
+		}
+		/* motor stopped: READY tells nothing, a disk changed now is seen when it turns again */
 		if (s->nodisk == 1) {
 			s->nodisk = 2;
 			door_open(s, i, DOOR_FRAMES);
 		}
-		ch = fdr_changes(s->pdrv);
 		if (ch != s->changes) {			/* another disk: the machine sees the door open and close */
 			s->changes = ch;
 			s->disk->cur_valid = 0;
@@ -431,15 +518,10 @@ void fdd_phys_tick(void)
 	}
 }
 
+/* Nothing: a disk changed while the window was open is seen by READY, as on a PC-9801 (the cache was dropped here
+ * before READY was read with the motor turning, and the door it showed open broke a FORMAT) */
 void fdd_phys_menu_opened(void)
 {
-	int i;
-
-	for (i = 0; i < PH_DRIVES; i++) {
-		if (s_slot[i].pdrv >= 0 && s_slot[i].disk) {
-			fdr_forget(s_slot[i].pdrv);	/* read again: the disk may be another one when the window closes */
-		}
-	}
 }
 
 int fdd_phys_busy(void)

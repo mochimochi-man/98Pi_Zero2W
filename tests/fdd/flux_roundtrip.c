@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) mochimochi-man / Uh
  *
- * flux_roundtrip.c - a track built by flux_enc.c, sent as the SPI bits the 98FDD pHAT writes, read back as the SPI bits
+ * flux_roundtrip.c - a track built by flux_enc.c, sent as the SPI bits the FDD Link writes, read back as the SPI bits
  * it captures (sampled at 8 MHz, with the drive's speed off by a few percent and the reversals jittered), decoded by
  * flux_dec.c: every sector must come back with its ID, its marks and its data. */
 #include <stdio.h>

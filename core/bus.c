@@ -53,10 +53,20 @@ static const BusPage rmw_video[2]={
  {gvram_rd8_1,gvram_rd16_1,grcg_rmw8_1,grcg_rmw16_1}
 };
 static const BusPage egc_video={egc_rd8,egc_rd16,egc_wr8,egc_wr16};
+static const BusPage pegc_window={pegc_bank_rd8,pegc_bank_rd16,pegc_bank_wr8,pegc_bank_wr16};
+static const BusPage pegc_regs={pegc_reg_rd8,pegc_reg_rd16,pegc_reg_wr8,pegc_reg_wr16};
+static const BusPage pegc_linear={pegc_lin_rd8,pegc_lin_rd16,pegc_lin_wr8,pegc_lin_wr16};
 void bus_set_vram_access(UINT op)
 {
  const BusPage *v=&plain_video[op&1];
  video_mode=op;
+ if(op&VMAP_PEGC) {	/* the 256-colour mode: two windows onto the PEGC's VRAM, its registers at E0000h */
+  pages[21]=pages[22]=pegc_window;
+  pages[23]=empty_page;
+  pages[28]=pegc_regs;
+  g_gvram_plain=-1;
+  return;
+ }
  if(op&8) {
   if(op&2)v=&egc_video;
   else v=(op&4)?&rmw_video[op&1]:&tile_video[op&1];
@@ -97,11 +107,14 @@ int bus_vram_write_mode(UINT32 a)
  if(p->w16==grcg_rmw16_1)return 5;
  return -1;
 }
+/* F00000h-F7FFFFh: the PEGC's VRAM while E0102h bit 0 is set */
+#define PEGC_LINEAR(a) (g_pegc.linear && (a)-0xf00000u<0x80000u)
 REG8 bus_rd8(UINT32 a)
 {
  const BusPage *p;
  if(a<0xa4000)return mem[a];
  a&=g_cpu.addr_mask;
+ if(PEGC_LINEAR(a))return pegc_linear.r8(a);
 
  if(a>=HIMEM_END && a<g_cpu.ext_end16)return g_cpu.ext[a-0x100000];
  if(a>=0xfa0000 && a<=0xffffff)a&=0xfffff;
@@ -113,6 +126,7 @@ REG16 bus_rd16(UINT32 a)
  if(a<0xa3fff)return mem[a]|((REG16)mem[a+1]<<8);
  if((a&0x7fff)==0x7fff){REG8 lo=bus_rd8(a);return lo|((REG16)bus_rd8(a+1)<<8);}
  a&=g_cpu.addr_mask;
+ if(PEGC_LINEAR(a))return pegc_linear.r16(a);
 
  if(a>=HIMEM_END && a<g_cpu.ext_end16)return g_cpu.ext[a-0x100000]|((REG16)g_cpu.ext[a+1-0x100000]<<8);
  if(a>=0xfa0000 && a<=0xffffff)a&=0xfffff;
@@ -123,6 +137,7 @@ void bus_wr8(UINT32 a,REG8 v)
  const BusPage *p;
  if(a<0xa0000){mem[a]=(UINT8)v;return;}
  a&=g_cpu.addr_mask;
+ if(PEGC_LINEAR(a)){pegc_linear.w8(a,v);return;}
  if(a>=HIMEM_END && a<g_cpu.ext_end16){g_cpu.ext[a-0x100000]=(UINT8)v;return;}
  if(a>=HIMEM_END && a<0xf00000)return;
  if(a>=0xfa0000 && a<=0xffffff)a&=0xfffff;
@@ -134,6 +149,7 @@ void bus_wr16(UINT32 a,REG16 v)
  if(a<0x9ffff){mem[a]=(UINT8)v;mem[a+1]=(UINT8)(v>>8);return;}
  if((a&0x7fff)==0x7fff){bus_wr8(a,(REG8)v);bus_wr8(a+1,(REG8)(v>>8));return;}
  a&=g_cpu.addr_mask;
+ if(PEGC_LINEAR(a)){pegc_linear.w16(a,v);return;}
  if(a>=HIMEM_END && a<g_cpu.ext_end16){g_cpu.ext[a-0x100000]=(UINT8)v;g_cpu.ext[a+1-0x100000]=(UINT8)(v>>8);return;}
  if(a>=HIMEM_END && a<0xf00000)return;
  if(a>=0xfa0000 && a<=0xffffff)a&=0xfffff;

@@ -209,6 +209,8 @@ BV_SECCNT       equ 0x0448      ; word  sectors left in an IDE transfer
 BV_TMP          equ 0x044a      ; word  scratch
 BV_REQ_WORD_CX  equ 0x044c      ; word  original CX (HDD address)
 BV_REQ_WORD_DX  equ 0x044e      ; word  original DX (HDD linear address)
+BV_CRTMODE      equ 0x0450      ; INT 18h AH=30h: AL, then BH, for AH=31h
+W_EXTFLAG       equ 0x045c      ; bit 6: the PC-9821 256-colour graphics are there
 BV_SCSI_BASE    equ 0x0450      ; word  detected PC-9801-55 I/O base
 BV_SCSI_ID      equ 0x0452      ; byte  initiator ID read from the board
 BV_SCSI_READY   equ 0x0453      ; byte  0 unknown, 1 present, FF absent
@@ -522,12 +524,19 @@ init_gdc:
         out     TGDC_CMD, al
         JIODLY
 
-        ; ---- graphics GDC (slave): set up, but left switched off
+        ; ---- graphics GDC (slave): set up, but left switched off.  With DIP switch 2-8 on (port 31h bit 7
+        ; clear) it runs at 5 MHz, as NEC's BIOS sets it then: 80 words a line, a pitch of 80 and the display
+        ; area an image area (IM), which shows a word in two cycles
         xor     al, al
         out     GGDC_CMD, al
         JIODLY
+        in      al, SYSPORT_A
+        mov     ah, al                  ; AH bit 7: 2.5 MHz
         mov     si, gdc_gsync
-        mov     cx, 8
+        test    ah, 0x80
+        jnz     .gs
+        mov     si, gdc_gsync5
+.gs:    mov     cx, 8
         call    gdc_gparams
         mov     al, 0x6e                ; SLAVE
         out     GGDC_CMD, al
@@ -536,13 +545,19 @@ init_gdc:
         out     GGDC_CMD, al
         JIODLY
         mov     al, 0x28
-        out     GGDC_PARAM, al
+        test    ah, 0x80
+        jnz     .gp
+        mov     al, 0x50
+.gp:    out     GGDC_PARAM, al
         JIODLY
         mov     al, 0x70
         out     GGDC_CMD, al
         JIODLY
         mov     si, gdc_gpram
-        mov     cx, 8
+        test    ah, 0x80
+        jnz     .gr
+        mov     si, gdc_gpram5
+.gr:    mov     cx, 8
         call    gdc_gparams
         mov     al, 0x0c                ; STOP
         out     GGDC_CMD, al
@@ -608,6 +623,8 @@ init_work:
 
         ; ---- what kind of machine this is
         mov     byte [W_SYS_TYPE], 0x01         ; 80286 or better (V30: below)
+        or      byte [W_EXTFLAG], 0x40          ; the 256-colour graphics (PEGC)
+        mov     word [BV_CRTMODE], 0x2000       ; 24 kHz, 640 x 400
         mov     byte [W_BIOS_FLAG0], 0x03       ; 1MB floppy interface fitted
         mov     al, 0x20
         call    pit_is8mhz
@@ -631,6 +648,11 @@ init_work:
 .cpu286:
         mov     byte [W_PRXCRT], 0x4f
         mov     byte [W_PRXDUPD], 0x58
+        in      al, SYSPORT_A                   ; DIP switch 2-8 on: the graphics GDC at 5 MHz
+        test    al, 0x80
+        jnz     .gdc25
+        or      byte [W_PRXDUPD], 0x04
+.gdc25:
         mov     byte [W_CRT_RASTER], 0x0f       ; 16 raster lines a row
         mov     byte [W_CRT_STS_FLAG], 0x80
         mov     byte [W_CRT_CNT], 0x20
@@ -1571,6 +1593,32 @@ i18_18:                                 ; buzzer off
         out     SYSPORT_CTRL, al
         INTLEAVE
 
+i18_30:                                 ; display mode: AL and BH kept for AH=31h
+        mov     al, [bp+F_AX]                   ; (the 400-line screen as it is)
+        mov     [BV_CRTMODE], al
+        mov     al, [bp+F_BX+1]
+        mov     [BV_CRTMODE+1], al
+        INTLEAVE
+
+i18_31:                                 ; display mode sense
+        mov     al, [BV_CRTMODE]
+        mov     [bp+F_AX], al
+        mov     al, [BV_CRTMODE+1]
+        mov     [bp+F_BX+1], al
+        INTLEAVE
+
+i18_4d:                                 ; the 256-colour mode: CH = 1 on, 0 off
+        mov     al, 0x07                ; mode flip-flop 2 writes allowed
+        out     0x6a, al
+        mov     al, 0x20
+        cmp     byte [bp+F_CX+1], 1
+        jne     .set
+        inc     al                      ; 21h
+.set:   out     0x6a, al
+        mov     al, 0x06
+        out     0x6a, al
+        INTLEAVE
+
 i18_40:                                 ; graphics on
         mov     al, 0x0d
         out     GGDC_CMD, al
@@ -1734,7 +1782,10 @@ i18_4a:                                 ; drawing mode
         mov     ax, ROM_SEG
         mov     ds, ax
         mov     si, gdc_gsync + 1
-        mov     cx, 7
+        test    byte [W_PRXDUPD], 0x04
+        jz      .t
+        mov     si, gdc_gsync5 + 1
+.t:     mov     cx, 7
 .p:     lodsb
         call    ggdc_par
         loop    .p
@@ -2437,6 +2488,22 @@ xmove:
         push    dx                      ; [bp-10]
         push    es                      ; [bp-12]
         push    bx                      ; [bp-14]
+        ; A 386 has no LOADALL: FLAGS bits 12-14 stay set in its real mode
+        ; (a 286 reads them back as 0), and it moves the block in protected
+        ; mode instead.
+        pushf
+        pushf
+        pop     ax
+        or      ax, 0x7000
+        push    ax
+        popf
+        pushf
+        pop     ax
+        popf
+        test    ax, 0x7000
+        jz      .la286
+        jmp     xmove386
+.la286:
         sub     sp, LA_LEN              ; [bp-14-LA_LEN] what 0800h held
         cli
         cld
@@ -2526,6 +2593,100 @@ xmove:
         ret
 .bad:   stc
         ret
+
+; INT 1Fh AH=90h on a 386: the same move through protected mode. A GDT on
+; the stack holds a code segment for this ROM, the source and destination
+; from the caller's table (their base bits 24-31 at +17h / +1Fh) and the
+; stack as it is; each 64KB, so that the CPU comes back to real mode with
+; ordinary segment limits. Entered from xmove with its frame pushed.
+        CPU     386
+xmove386:
+        cli
+        sub     sp, 48                  ; GDT 5 x 8, then the GDTR
+        mov     di, sp
+        xor     ax, ax
+        mov     [ss:di], ax             ; 00h null
+        mov     [ss:di+2], ax
+        mov     [ss:di+4], ax
+        mov     [ss:di+6], ax
+        mov     word [ss:di+8], 0xffff  ; 08h this ROM, 16-bit code
+        mov     word [ss:di+10], (ROM_SEG << 4) & 0xffff
+        mov     byte [ss:di+12], ROM_SEG >> 12
+        mov     byte [ss:di+13], 0x9b
+        mov     [ss:di+14], ax
+        mov     es, [bp-12]
+        mov     bx, [bp-14]
+        mov     word [ss:di+16], 0xffff ; 10h the source
+        mov     ax, [es:bx+0x12]
+        mov     [ss:di+18], ax
+        mov     al, [es:bx+0x14]
+        mov     [ss:di+20], al
+        mov     byte [ss:di+21], 0x93
+        mov     byte [ss:di+22], 0
+        mov     al, [es:bx+0x17]
+        mov     [ss:di+23], al
+        mov     word [ss:di+24], 0xffff ; 18h the destination
+        mov     ax, [es:bx+0x1a]
+        mov     [ss:di+26], ax
+        mov     al, [es:bx+0x1c]
+        mov     [ss:di+28], al
+        mov     byte [ss:di+29], 0x93
+        mov     byte [ss:di+30], 0
+        mov     al, [es:bx+0x1f]
+        mov     [ss:di+31], al
+        mov     ax, ss                  ; 20h the stack as it is
+        movzx   eax, ax
+        shl     eax, 4
+        mov     word [ss:di+32], 0xffff
+        mov     [ss:di+34], ax
+        mov     edx, eax
+        shr     edx, 16
+        mov     [ss:di+36], dl
+        mov     byte [ss:di+37], 0x93
+        mov     word [ss:di+38], 0
+        mov     word [ss:di+40], 39     ; the GDTR
+        movzx   edx, di
+        add     eax, edx
+        mov     [ss:di+42], eax
+        lgdt    [ss:di+40]
+        out     0xf2, al                ; A20 on: past 1MB
+        mov     dx, ss                  ; for the way back
+        mov     si, [bp-4]
+        mov     cx, [bp-8]              ; bytes - 1
+        mov     eax, cr0
+        or      al, 1
+        mov     cr0, eax
+        jmp     0x08:.pm
+.pm:    mov     ax, 0x20
+        mov     ss, ax
+        mov     ax, 0x10
+        mov     ds, ax
+        mov     ax, 0x18
+        mov     es, ax
+        mov     di, [bp-6]
+        cld
+        rep     movsb
+        movsb
+        mov     eax, cr0
+        and     al, 0xfe
+        mov     cr0, eax
+        jmp     ROM_SEG:.real
+.real:  mov     ss, dx
+        xor     ax, ax
+        mov     ds, ax
+        mov     es, ax
+        mov     al, 0x03                ; A20 off again
+        out     0xf6, al
+        add     sp, 48
+        pop     bx
+        pop     es
+        pop     dx
+        pop     cx
+        pop     di
+        pop     si
+        shr     dl, 1                   ; CF = a side ran out
+        ret
+        CPU     186
 
 ; ===========================================================================
 ;  Calendar clock. The uPD4990A shifts second first, least-significant bit
@@ -2696,6 +2857,10 @@ int1b:
         mov     ax, [bp+F_SI]
         mov     [BV_REQ_WORD_CX], ax
 .request_ready:
+        test    byte [bp+F_FL+1], 0x02  ; the caller's interrupts back on while the
+        jz      .masked                 ; disk works: a seek or a drive starting up
+        sti                             ; takes long enough for a music driver to
+.masked:                                ; lose ticks of its timer
         call    disk_operate            ; AH = status
 
         ; FDD READ ID hands back the ID it read, as the NEC BIOS does:
@@ -5607,10 +5772,12 @@ int18_table:
         dw 0, 0, i18_0a, i18_0b, i18_0c, i18_0d, i18_0e, i18_0f
         dw i18_10, i18_11, i18_12, i18_13, i18_14, 0, i18_16, i18_17
         dw i18_18, 0, 0, 0, 0, 0, 0, 0
-        times (0x40 - 0x20) dw 0
+        times (0x30 - 0x20) dw 0
+        dw i18_30, i18_31
+        times (0x40 - 0x32) dw 0
         dw i18_40, i18_41, i18_42, i18_43, i18_44, 0, 0, i18_47
-        dw i18_48, i18_49, i18_4a
-        times (0x50 - 0x4b) dw 0
+        dw i18_48, i18_49, i18_4a, 0, 0, i18_4d
+        times (0x50 - 0x4e) dw 0
 
 ; Vector number, then the offset in this ROM that goes into it.
 vectors:
@@ -5672,6 +5839,8 @@ gdc_tsync:
         db 0x10, 0x4e, 0x07, 0x25, 0x07, 0x07, 0x90, 0x65
 gdc_gsync:
         db 0x06, 0x26, 0x03, 0x11, 0x83, 0x07, 0x90, 0x65
+gdc_gsync5:                             ; the graphics GDC at 5 MHz: the text GDC's line, 80 words
+        db 0x06, 0x4e, 0x07, 0x25, 0x87, 0x07, 0x90, 0x65
 ; Cursor: displayed, 16 raster lines a row, filling the cell.
 gdc_csrform:
         db 0x8f, 0x20, 0x7b
@@ -5680,6 +5849,8 @@ gdc_tpram:                              ; SAD 0, LEN 400: LEN's low 4 bits
         db 0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x00, 0x00  ; in byte 2, the rest in 3
 gdc_gpram:
         db 0x00, 0x00, 0x00, 0x19, 0x00, 0x00, 0x00, 0x00
+gdc_gpram5:                             ; at 5 MHz: an image area (IM, byte 3 bit 6)
+        db 0x00, 0x00, 0x00, 0x59, 0x00, 0x00, 0x00, 0x00
 
 ; Memory switches: boot off the 1MB floppy interface, 80x25 text.
 msw_default:

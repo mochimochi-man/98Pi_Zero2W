@@ -364,6 +364,200 @@ MH(m_pfx)
     return ((mh_t)mtab_ov[*pc])(MP);
 }
 #endif
+/* 66h / 0Fh in the 80386 model (menu 2): h_386 (fast16_body.inc) without leaving the loop, for code in RAM. A memory
+ * operand in device memory is done there with the clock handed over (slow_*), as M_GVWR8 does: the clock is taken
+ * back from g_cpu.slice_left afterwards. */
+static __attribute__((noinline)) unsigned m_386_gen(MARGS)
+{
+    F16Ctx x;
+    const uint32_t csl = (uint32_t)(pc - ram);
+    if (A->menu != 2u || csl > 0xa3ff0u) MBAIL();
+    x.A = A; x.p = pc; x.hma = M_A20(A) ? A->hma : NULL; x.lin = 0; x.cs_lin = csl; x.rem = rem; x.off = A->mo_off;
+    x.fl = fl; x.ip0 = MIP(); x.n = 1; x.ovr = 4; x.rep = 0; x.op = pc[0];
+    x.xmod = 3; x.xreg = 0; x.xrm = 0; x.ea = 0;
+    if (h_386_m286(&x)) MBAIL();
+    fl = x.fl;
+    if (x.stop & EXT) {   /* a device saw the clock and may have retargeted it */
+        if (!A->slice_left_p) MEXIT_EV(A->mo_pcb + x.nip, x.clk, MEV_HARD);
+        rem = *A->slice_left_p - A->mo_off;
+    }
+    MGO(A->mo_pcb + x.nip, x.clk);
+}
+
+/* The hottest 386 forms run right here (memory operands in plain RAM only, no prefix but the one 66h), the rest
+ * through m_386_gen. Results as pc98_cpu_extension386, clocks as clocks_ib (cpuadapt.c) classifies these bytes:
+ * 386 table row = opcode (0F: the second byte), column = the reg field and mod != 3 of the byte after it. */
+#define M3_R32(i) ((uint32_t)r[(i)] | ((uint32_t)hi[(i)] << 16))
+#define M3_W32(i, v) do { const uint32_t w3_ = (uint32_t)(v); r[(i)] = (uint16_t)w3_; hi[(i)] = (uint16_t)(w3_ >> 16); } while (0)
+#define M3_RD32(a) ((uint32_t)ram[(a)] | ((uint32_t)ram[(a) + 1] << 8) | ((uint32_t)ram[(a) + 2] << 16) | ((uint32_t)ram[(a) + 3] << 24))
+#define M3_WR32(a, v) do { const uint32_t a3_ = (a), v3_ = (uint32_t)(v); M_WR16(a3_, v3_ & 0xffffu); M_WR16(a3_ + 2u, v3_ >> 16); } while (0)
+#define M3_IDX(op, b) (((unsigned)(op) << 4) | ((((unsigned)(b) >> 3) & 7u) << 1) | (((unsigned)(b) >> 6) != 3u))
+/* ModR/M at pc[K] (16-bit addressing, default segments) */
+#define M3MODRM(K) const unsigned m = pc[(K)], mem = m < 0xc0u, reg = (m >> 3) & 7u, rm = m & 7u; \
+    unsigned nb = (K) + 1u, ea = 0; uint32_t lin = 0; (void)rm; \
+    if (mem) { const EaEnt *const e_ = &g_eat[m]; const unsigned d16_ = (unsigned)pc[(K) + 1] | ((unsigned)pc[(K) + 2] << 8); \
+        ea = ((unsigned)*(const uint16_t *)((const char *)A + e_->o1) + (unsigned)*(const uint16_t *)((const char *)A + e_->o2) + \
+              ((d16_ & e_->mk16) | ((unsigned)(int)(int8_t)pc[(K) + 1] & e_->mk8))) & 0xffffu; \
+        lin = *(const uint32_t *)((const char *)A + e_->bo) + ea; nb += e_->dlen; }
+/* a dword operand: in RAM (reads below A4000h, writes below A0000h) and not past the segment end */
+#define M3_CHK_R() do { if (mem && (ea > 0xfffcu || lin >= 0xa3ffdu)) return m_386_gen(MP); } while (0)
+#define M3_CHK_RW() do { if (mem && (ea > 0xfffcu || lin >= 0x9fffdu)) return m_386_gen(MP); } while (0)
+#define M3_REGS uint16_t *const r = A->s.low.r, *const hi = A->s.high; (void)r; (void)hi
+/* 0Fh: Jcc rel16 here, the rest through m_386_gen */
+MH(m_0f)
+{
+    const unsigned sec = pc[1];
+    if (A->menu != 2u || (uint32_t)(pc - ram) > 0xa3ff0u) MBAIL();
+    if ((sec & 0xf0u) == 0x80u) {
+        const unsigned ip0 = MIP(), fall = ip0 + 4u;
+        unsigned nip = fall, clk = clock_386_0f[M3_IDX(sec, pc[2])];
+        if (cond_true(sec & 15u, fl)) nip = (fall + ((unsigned)pc[2] | ((unsigned)pc[3] << 8))) & 0xffffu;
+        if (nip != fall) clk += clock_386_jcc_taken;
+        MGO(A->mo_pcb + nip, clk);
+    }
+    return m_386_gen(MP);
+}
+/* 66h: the byte after it picks the handler (m66tab) */
+static mh_t m66tab[256];
+MH(m_66)
+{
+    if (A->menu != 2u || (uint32_t)(pc - ram) > 0xa3ff0u) MBAIL();
+    return ((mh_t)m66tab[pc[1]])(MP);
+}
+MH(m66_alu)   /* 01 03 09 0B ... 39 3B */
+{
+    M3_REGS;
+    const unsigned o2 = pc[1], aop = o2 >> 3;
+    uint32_t v, res;
+    M3MODRM(2);
+    if (o2 & 2u) M3_CHK_R(); else M3_CHK_RW();
+    v = mem ? M3_RD32(lin) : M3_R32(rm);
+    if (o2 & 2u) { res = f_alu32(aop, M3_R32(reg), v, &fl); if (aop != 7u) M3_W32(reg, res); }
+    else { res = f_alu32(aop, v, M3_R32(reg), &fl); if (aop != 7u) { if (mem) M3_WR32(lin, res); else M3_W32(rm, res); } }
+    MNEXT(nb, clock_386_main66[M3_IDX(o2, m)]);
+}
+MH(m66_89)
+{
+    M3_REGS;
+    M3MODRM(2);
+    M3_CHK_RW();
+    if (mem) M3_WR32(lin, M3_R32(reg)); else M3_W32(rm, M3_R32(reg));
+    MNEXT(nb, clock_386_main66[M3_IDX(0x89u, m)]);
+}
+MH(m66_8b)
+{
+    M3_REGS;
+    M3MODRM(2);
+    M3_CHK_R();
+    M3_W32(reg, mem ? M3_RD32(lin) : M3_R32(rm));
+    MNEXT(nb, clock_386_main66[M3_IDX(0x8bu, m)]);
+}
+MH(m66_c1)
+{
+    M3_REGS;
+    uint32_t f32 = fl, v, res;
+    unsigned cnt;
+    M3MODRM(2);
+    if (reg == 6u) return m_386_gen(MP);
+    M3_CHK_RW();
+    cnt = pc[nb++];
+    v = mem ? M3_RD32(lin) : M3_R32(rm);
+    res = pc98_cpu_shift386(reg, v, cnt & 31u, &f32); fl = f32 & 0xffffu;
+    if (cnt & 31u) { if (mem) M3_WR32(lin, res); else M3_W32(rm, res); }
+    MNEXT(nb, clock_386_main66[M3_IDX(0xc1u, m)] + (unsigned)clock_shift[1][1] * (cnt & 31u));
+}
+MH(m66_0f)   /* 66 0F B6/BE B7/BF AF */
+{
+    M3_REGS;
+    const unsigned sec = pc[2];
+    uint32_t v;
+    if (sec == 0xb6u || sec == 0xbeu) {
+        M3MODRM(3);
+        if (mem && lin >= 0xa4000u) return m_386_gen(MP);
+        v = mem ? ram[lin] : GET8(rm);
+        if (sec == 0xbeu && (v & 0x80u)) v |= 0xffffff00u;
+        M3_W32(reg, v);
+        MNEXT(nb, clock_386_0f66[M3_IDX(sec, m)]);
+    }
+    if (sec == 0xb7u || sec == 0xbfu) {
+        M3MODRM(3);
+        if (mem && (ea > 0xfffeu || lin >= 0xa3fffu)) return m_386_gen(MP);
+        v = mem ? M_RD16(lin) : r[rm];
+        if (sec == 0xbfu && (v & 0x8000u)) v |= 0xffff0000u;
+        M3_W32(reg, v);
+        MNEXT(nb, clock_386_0f66[M3_IDX(sec, m)]);
+    }
+    if (sec == 0xafu) {
+        uint32_t f32 = fl, lo, h2;
+        M3MODRM(3);
+        M3_CHK_R();
+        v = mem ? M3_RD32(lin) : M3_R32(rm);
+        (void)pc98_cpu_muldiv386(5, M3_R32(reg), 0, v, &f32, &lo, &h2); fl = f32 & 0xffffu;
+        M3_W32(reg, lo);
+        MNEXT(nb, clock_386_0f66[M3_IDX(sec, m)]);
+    }
+    return m_386_gen(MP);
+}
+MH(m66_moffs)   /* A1 A3 */
+{
+    M3_REGS;
+    const unsigned o2 = pc[1], off2 = (unsigned)pc[2] | ((unsigned)pc[3] << 8);
+    const uint32_t a = A->s.low.base[SG_DS] + off2;
+    if (off2 > 0xfffcu || a >= (o2 == 0xa1u ? 0xa3ffdu : 0x9fffdu)) return m_386_gen(MP);
+    if (o2 == 0xa1u) M3_W32(0, M3_RD32(a)); else M3_WR32(a, M3_R32(0));
+    MNEXT(4, clock_386_main66[M3_IDX(o2, pc[2])]);
+}
+MH(m66_98) { M3_REGS; hi[0] = (uint16_t)((r[0] & 0x8000u) ? 0xffffu : 0u); MNEXT(2, clock_386_main66[(0x98u << 4) | 1u]); }
+MH(m66_99) { M3_REGS; M3_W32(2, (hi[0] & 0x8000u) ? 0xffffffffu : 0u); MNEXT(2, clock_386_main66[(0x99u << 4) | 1u]); }
+MH(m66_incdec)
+{
+    M3_REGS;
+    const unsigned o2 = pc[1];
+    M3_W32(o2 & 7u, f_incdec32(o2 >= 0x48u, M3_R32(o2 & 7u), &fl));
+    MNEXT(2, clock_386_main66[(o2 << 4) | 1u]);
+}
+MH(m66_push)
+{
+    M3_REGS;
+    const unsigned o2 = pc[1], sp = r[4], ns = (sp - 4u) & 0xffffu;
+    const uint32_t a = A->s.low.base[SG_SS] + ns;
+    if (sp - 1u < 3u || a >= 0x9fffdu) return m_386_gen(MP);
+    M3_WR32(a, M3_R32(o2 & 7u));
+    r[4] = (uint16_t)ns;
+    MNEXT(2, clock_386_main66[(o2 << 4) | 1u]);
+}
+MH(m66_pop)
+{
+    M3_REGS;
+    const unsigned o2 = pc[1], sp = r[4];
+    const uint32_t a = A->s.low.base[SG_SS] + sp;
+    uint32_t v;
+    if (sp > 0xfffcu || a >= 0xa3ffdu) return m_386_gen(MP);
+    v = M3_RD32(a);
+    r[4] = (uint16_t)(sp + 4u);
+    M3_W32(o2 & 7u, v);
+    MNEXT(2, clock_386_main66[(o2 << 4) | 1u]);
+}
+static void m66_init(void)
+{
+    unsigned i;
+    for (i = 0; i < 256; i++) m66tab[i] = m_386_gen;
+    for (i = 0; i < 0x40u; i += 8) { m66tab[i + 1] = m66_alu; m66tab[i + 3] = m66_alu; }
+    m66tab[0x89] = m66_89; m66tab[0x8b] = m66_8b; m66tab[0xc1] = m66_c1; m66tab[0x0f] = m66_0f;
+    m66tab[0xa1] = m66_moffs; m66tab[0xa3] = m66_moffs; m66tab[0x98] = m66_98; m66tab[0x99] = m66_99;
+    for (i = 0x40; i < 0x50; i++) m66tab[i] = m66_incdec;
+    for (i = 0x50; i < 0x58; i++) { m66tab[i] = m66_push; m66tab[i + 8] = m66_pop; }
+}
+#undef M3_R32
+#undef M3_W32
+#undef M3_RD32
+#undef M3_WR32
+#undef M3_IDX
+#undef M3MODRM
+#undef M3_CHK_R
+#undef M3_CHK_RW
+#undef M3_REGS
+
 static mh_t mtab[256];
 static unsigned mtab_ready;
 #if F16_A64
@@ -434,6 +628,8 @@ static void mini_init(void)
     MSET(0xf5, m_cmc); MSET(0xf8, m_clc); MSET(0xf9, m_stc); MSET(0xfa, m_cli); MSET(0xfc, m_cld); MSET(0xfd, m_std);
 #endif
     MSET(0xfb, m_sti);
+    MSET(0x66, m_66); MSET(0x0f, m_0f);
+    m66_init();
 #undef MSET
     /* effective-address table: modrm 00..BF */
     for (m = 0; m < 192; m++) {

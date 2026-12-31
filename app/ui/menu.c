@@ -29,6 +29,8 @@
 #include "../settings.h"
 #include "../fdd_ext.h"
 #include "../fdd/fdd_phys.h"
+#include "../fdd/fdd_drive.h"
+#include "../fdd/fdd_image.h"
 #include "gfx.h"
 #include "menu.h"
 
@@ -120,12 +122,14 @@ static struct {
 	int	act, act_arg;			/* what a button asked for: done after the frame, not in the middle of drawing it */
 	int	first_focus;			/* the widget the next layer opens with */
 	int	quit;				/* the program is being stopped: every loop ends */
+	int	link;				/* quit for the FDD Link (the PC asked for the drives) */
+	int	in_menu;			/* menu_run(): the settings window, not a reader's screen */
 	int	wx, wy;				/* the window's corner */
 	int	(*watch)(void);			/* checked while nothing is drawn: nonzero draws a frame (something changed) */
 } U;
 
 enum { A_NONE, A_CHOOSE_IMAGE, A_EJECT, A_NEW_DISK, A_CHOOSE_ROM, A_SCREENSHOT, A_STATE, A_BT_ADD, A_BT_REMOVE, A_RESET, A_POWEROFF,
-       A_USB_SD, A_USB_IMAGE, A_FDD_LINK };
+       A_USB_SD, A_USB_IMAGE, A_FDD_LINK, A_FDD_IMAGE };
 
 int g_menu_usb_drive = 2;
 static int drive_pick_layer(void *ctx);
@@ -408,6 +412,12 @@ static void take_input(void)
 		if (in.quit) {
 			U.quit = 1;
 		}
+		/* the PC's emulator wants the real drives: the settings window gives way, as the running machine does
+		 * (not while an image is being made of a drive: the request waits for it) */
+		if (in.link && U.in_menu && !U.watch) {
+			U.quit = 1;
+			U.link = 1;
+		}
 		if (in.mouse_x != U.mx || in.mouse_y != U.my) {
 			U.mx = in.mouse_x;
 			U.my = in.mouse_y;
@@ -666,15 +676,16 @@ typedef struct {
 static int confirm_layer(void *ctx)
 {
 	const Confirm *c = (const Confirm *)ctx;
-	const int w = P(560), h = P(220);
+	const int w = P(560), h = P(220), tw = gfx_text_width(c->yes, P(F_SMALL), FONT_MEDIUM) + P(48);
+	const int yw = (tw > P(150)) ? tw : P(150);	/* the word with room on both sides */
 	int x, y;
 
 	dialog_box(w, h, c->title, &x, &y);
 	gfx_text(&U.s, x + P(PAD), y + P(76), c->text, P(F_BODY), FONT_REGULAR, C_DIM, w - 2 * P(PAD));
-	if (button(x + w - P(PAD) - P(150), y + h - P(PAD) - P(BTN_H), P(150), P(BTN_H), c->yes, c->danger ? B_DANGER : B_PRIMARY)) {
+	if (button(x + w - P(PAD) - yw, y + h - P(PAD) - P(BTN_H), yw, P(BTN_H), c->yes, c->danger ? B_DANGER : B_PRIMARY)) {
 		return 1;
 	}
-	if (button(x + w - P(PAD) - P(150) - P(12) - P(120), y + h - P(PAD) - P(BTN_H), P(120), P(BTN_H), TR("Cancel", "キャンセル"), B_PLAIN) || (U.input && U.key == K_ESC)) {
+	if (button(x + w - P(PAD) - yw - P(12) - P(120), y + h - P(PAD) - P(BTN_H), P(120), P(BTN_H), TR("Cancel", "キャンセル"), B_PLAIN) || (U.input && U.key == K_ESC)) {
 		return 2;
 	}
 	return 0;
@@ -909,7 +920,7 @@ static const char *disk_label(const char *path)
 	const int p = fdd_phys_is(path);
 
 	if (p) {
-		return (p == 1) ? TR("Physical FDD1", "物理FDD1") : TR("Physical FDD2", "物理FDD2");
+		return (p == 1) ? TR("FDD Link 1", "FDD Link 1") : TR("FDD Link 2", "FDD Link 2");
 	}
 	return (path[0] == '/') ? path + 1 : path;
 }
@@ -978,7 +989,7 @@ static void choose_image(int drive)
 	int i, nphys;
 
 	memset(&l, 0, sizeof(l));
-	/* the real drives of the 98FDD pHAT, when it is there, before the images */
+	/* the real drives of the FDD Link, when it is there, before the images */
 	nphys = (drive <= DRV_FDD2) ? fdd_phys_count() : 0;
 	for (i = 0; i < nphys; i++) {
 		snprintf(s_names[i], LIST_NAME, "%s", disk_label(i ? FDD_PHYS_MARK "2" : FDD_PHYS_MARK "1"));
@@ -996,7 +1007,7 @@ static void choose_image(int drive)
 	l.top = (l.sel >= LIST_ROWS) ? l.sel - LIST_ROWS / 2 : 0;
 	snprintf(title, sizeof(title), TR("%s  \xe2\x80\x94  Choose an image", "%s  \xe2\x80\x94  イメージを選ぶ"), drive_name(drive));
 	l.title = title;
-	l.empty = TR("No images of this kind on the card.", "この種類のイメージはカードにありません。");
+	l.empty = TR("No images of this kind in the folder.", "この種類のイメージはフォルダにありません。");
 	l.ok = TR("Insert", "挿入");
 	l.name = s_names;
 	l.tag = s_tags;
@@ -1004,12 +1015,17 @@ static void choose_image(int drive)
 	if (run_layer(list_layer, &l) == 1 && l.count) {
 		if (l.sel < nphys) {
 			if (fdd_phys_is(other) == l.sel + 1) {
-				notice(TR("That drive is in the other FDD.", "そのドライブはもう一方のFDDで使用中です。"), 1);
+				notice(TR("That drive is in the other FDD.", "そのドライブはもう一方のFDDで使用中です。"), 1500);
 				return;
 			}
 			snprintf(path, sizeof(path), "%s%d", FDD_PHYS_MARK, l.sel + 1);
 		}
 		else {
+			/* one image in both drives: two copies of a disk writing over each other (FDD Link: one real drive) */
+			if (other[0] && !strcmp(other + 1, s_names[l.sel])) {
+				notice(TR("That image is in the other FDD.", "そのイメージはもう一方のFDDで使用中です。"), 1500);
+				return;
+			}
 			snprintf(path, sizeof(path), "/%s", s_names[l.sel]);
 		}
 		apply_image(drive, path);
@@ -1062,6 +1078,7 @@ typedef struct {
 	char	name[65];
 	int	len;
 	int	exists;			/* Create was pressed and a file of that name is on the card */
+	int	image;			/* the name of an image made from a real drive (HDM, no type to choose) */
 } NewDisk;
 
 static const int s_newdisk_mb[4] = { 0, 20, 40, 80 };
@@ -1084,25 +1101,27 @@ static int newdisk_layer(void *ctx)
 {
 	const char *const types[4] = { TR("Floppy 1.44MB", "フロッピー 1.44MB"), "HDD 20MB", "HDD 40MB", "HDD 80MB" };
 	NewDisk *n = (NewDisk *)ctx;
-	const int w = P(760), h = P(360);
+	const int up = n->image ? P(92) : 0, w = P(760), h = P(360) - up;
 	int x, y, fx, fy, fw, focused, hot, i, result = 0;
 	char shown[80];
 
-	dialog_box(w, h, TR("Create a new blank disk", "空のディスクを作る"), &x, &y);
-	heading(x + P(PAD), y + P(78), TR("TYPE", "種類"));
-	i = segment(x + P(PAD), y + P(104), w - 2 * P(PAD), P(44), types, 4, n->type);
-	if (i != n->type) {
-		n->type = i;
-		n->exists = 0;
+	dialog_box(w, h, n->image ? TR("Make an HDM Image", "HDMイメージ作成") : TR("Create a new blank disk", "空のディスクを作る"), &x, &y);
+	if (!n->image) {
+		heading(x + P(PAD), y + P(78), TR("TYPE", "種類"));
+		i = segment(x + P(PAD), y + P(104), w - 2 * P(PAD), P(44), types, 4, n->type);
+		if (i != n->type) {
+			n->type = i;
+			n->exists = 0;
+		}
 	}
-	heading(x + P(PAD), y + P(170), TR("FILE NAME   (A-Z  0-9  -  _)", "ファイル名   (A-Z  0-9  -  _)"));
+	heading(x + P(PAD), y + P(170) - up, TR("FILE NAME   (A-Z  0-9  -  _)", "ファイル名   (A-Z  0-9  -  _)"));
 	fx = x + P(PAD);
-	fy = y + P(196);
+	fy = y + P(196) - up;
 	fw = w - 2 * P(PAD);
 	widget(fx, fy, fw, P(48), &focused, &hot);
 	{
 		/* the name takes the typing whichever control has the keyboard: only the buttons keep Enter */
-		const int on_name = focused || U.layer[U.cur].focus < 2;
+		const int on_name = focused || U.layer[U.cur].focus < (n->image ? 1 : 2);
 
 		gfx_round(&U.s, fx, fy, fw, P(48), P(8), C_GROUP);
 		gfx_frame(&U.s, fx, fy, fw, P(48), P(8), 1, n->exists ? C_DANGER : on_name ? C_ACCENT : C_LINE);
@@ -1132,7 +1151,7 @@ static int newdisk_layer(void *ctx)
 	gfx_text(&U.s, fx + P(16), fy + (P(48) - gfx_line_height(P(F_BODY))) / 2, shown, P(F_BODY), FONT_REGULAR, n->len ? C_TEXT : C_CAP,
 		 fw - P(32));
 	if (n->exists) {
-		gfx_text(&U.s, fx, fy + P(60), TR("A file of that name is already on the card. Choose another name.", "同じ名前のファイルがカードにあります。別の名前にしてください。"), P(F_SMALL), FONT_REGULAR,
+		gfx_text(&U.s, fx, fy + P(60), TR("A file of that name is already in the folder. Choose another name.", "同じ名前のファイルがフォルダにあります。別の名前にしてください。"), P(F_SMALL), FONT_REGULAR,
 			 C_DANGER, fw);
 	}
 	if (button(x + w - P(PAD) - P(150), y + h - P(PAD) - P(BTN_H), P(150), P(BTN_H), TR("Create", "作成"), n->len ? B_PRIMARY : B_OFF)) {
@@ -1208,7 +1227,149 @@ static void new_disk(void)
 	}
 	snprintf(path, sizeof(path), "/%s.%s", n.name, n.type ? "NHD" : "HDM");
 	notice(TR("Creating\xe2\x80\xa6", "作成中\xe2\x80\xa6"), 0);
-	notice(write_blank(path, s_newdisk_mb[n.type]) ? TR("Created. Format it in the machine.", "作成しました。PC-98側でフォーマットしてください。") : TR("Could not create it (card full or write error).", "作成できませんでした（カードの空き不足か書き込みエラー）。"), 1800);
+	notice(write_blank(path, s_newdisk_mb[n.type]) ? TR("Created. Format it in the machine.", "作成しました。PC-98側でフォーマットしてください。") : TR("Could not create it (disk full or write error).", "作成できませんでした（ディスクの空き不足か書き込みエラー）。"), 1800);
+}
+
+/* ---- an HDM image from a real drive (fdd_image.c) ---- */
+typedef struct {
+	fdd_image_t st;
+	const char *name;		/* the file's name */
+	int	stopping;
+} ImgDlg;
+
+static fdd_image_t s_img_shown;
+
+static int img_changed(void)
+{
+	fdd_image_t st;
+
+	fdd_image_poll(&st);
+	return memcmp(&st, &s_img_shown, sizeof(st)) != 0;
+}
+
+static int img_layer(void *ctx)
+{
+	ImgDlg *m = (ImgDlg *)ctx;
+	const int w = P(640), h = P(250), lw = w - 2 * P(PAD);
+	int x, y;
+	char line[200];
+
+	fdd_image_poll(&m->st);
+	s_img_shown = m->st;
+	dialog_box(w, h, TR("Make an HDM Image", "HDMイメージ作成"), &x, &y);
+	gfx_text(&U.s, x + P(PAD), y + P(66), m->name, P(F_SMALL), FONT_REGULAR, C_DIM, lw);
+	if (m->st.state == FDI_RUN) {
+		const int bw = m->st.cyls ? lw * m->st.cyl / m->st.cyls : 0;
+
+		if (m->stopping) {
+			snprintf(line, sizeof(line), "%s", TR("Stopping\xe2\x80\xa6", "中止しています\xe2\x80\xa6"));
+		}
+		else if (m->st.bad) {
+			snprintf(line, sizeof(line), TR("Cylinder %d / %d    Sectors not read: %d", "シリンダ %d / %d　　読めなかったセクタ：%d"), m->st.cyl, m->st.cyls, m->st.bad);
+		}
+		else {
+			snprintf(line, sizeof(line), TR("Cylinder %d / %d", "シリンダ %d / %d"), m->st.cyl, m->st.cyls);
+		}
+		gfx_text(&U.s, x + P(PAD), y + P(100), line, P(F_BODY), FONT_REGULAR, C_TEXT, lw);
+		gfx_round(&U.s, x + P(PAD), y + P(140), lw, P(12), P(6), C_CTRL);
+		if (bw > P(12)) {
+			gfx_round(&U.s, x + P(PAD), y + P(140), bw, P(12), P(6), C_ACCENT);
+		}
+		if ((button(x + w - P(PAD) - P(120), y + h - P(PAD) - P(BTN_H), P(120), P(BTN_H), TR("Stop", "中止"), m->stopping ? B_OFF : B_PLAIN) ||
+		     (U.input && U.key == K_ESC)) && !m->stopping) {
+			m->stopping = 1;
+			fdd_image_cancel();
+		}
+		return 0;
+	}
+	switch (m->st.state) {
+	case FDI_DONE:
+		snprintf(line, sizeof(line), "%s", TR("The HDM image was made.", "HDMイメージを作成しました。"));
+		break;
+	case FDI_CANCELED:
+		snprintf(line, sizeof(line), "%s", TR("Stopped. The file was not made.", "中止しました。ファイルは作成していません。"));
+		break;
+	case FDI_NODISK:
+		snprintf(line, sizeof(line), "%s", TR("There is no disk in the drive.", "ドライブにディスクが入っていません。"));
+		break;
+	case FDI_NOT_HDM:
+		snprintf(line, sizeof(line), "%s", TR("Not a 1.2 MB 2HD disk: an HDM cannot hold it.", "1.2MBの2HDではないため、HDMにできません。"));
+		break;
+	case FDI_NOFILE:
+		snprintf(line, sizeof(line), "%s", TR("The file could not be made.", "ファイルを作成できませんでした。"));
+		break;
+	case FDI_WRITE:
+		snprintf(line, sizeof(line), "%s", TR("The file could not be written.", "ファイルに書き込めませんでした。"));
+		break;
+	default:
+		snprintf(line, sizeof(line), "%s", TR("The FDD Link went away.", "FDD Linkが切れました。"));
+		break;
+	}
+	gfx_text(&U.s, x + P(PAD), y + P(100), line, P(F_BODY), FONT_REGULAR, (m->st.state <= FDI_CANCELED) ? C_TEXT : C_DANGER, lw);
+	if (m->st.state == FDI_DONE && m->st.bad) {
+		snprintf(line, sizeof(line), TR("Sectors not read: %d", "読めなかったセクタ：%d"), m->st.bad);
+		gfx_text(&U.s, x + P(PAD), y + P(134), line, P(F_BODY), FONT_REGULAR, C_DANGER, lw);
+	}
+	if (button(x + w - P(PAD) - P(120), y + h - P(PAD) - P(BTN_H), P(120), P(BTN_H), TR("Close", "閉じる"), B_PRIMARY) ||
+	    (U.input && (U.key == K_ESC || U.key == K_RET))) {
+		return 1;
+	}
+	return 0;
+}
+
+static void fdd_image_make(void)
+{
+	static char path[80];
+	NewDisk n;
+	ImgDlg m;
+	int pdrv = 1, i;
+	const int nd = fdd_phys_count();
+
+	if (nd < 1) {
+		return;
+	}
+	if (nd > 1) {
+		List l;
+
+		memset(&l, 0, sizeof(l));
+		for (i = 0; i < nd && i < 2; i++) {
+			snprintf(s_names[i], LIST_NAME, "%s", disk_label(i ? FDD_PHYS_MARK "2" : FDD_PHYS_MARK "1"));
+			s_tags[i][0] = '\0';
+		}
+		l.count = i;
+		l.title = TR("Make an HDM Image  \xe2\x80\x94  Drive", "HDMイメージ作成  \xe2\x80\x94  ドライブ");
+		l.empty = "";
+		l.ok = TR("Next", "次へ");
+		l.name = s_names;
+		l.tag = s_tags;
+		l.last_click = -1;
+		if (run_layer(list_layer, &l) != 1) {
+			return;
+		}
+		pdrv = l.sel + 1;
+	}
+	if (fdr_disk_in(pdrv - 1) == 0) {
+		notice(TR("There is no disk in the drive.", "ドライブにディスクが入っていません。"), 1500);
+		return;
+	}
+	memset(&n, 0, sizeof(n));
+	n.image = 1;
+	U.first_focus = 0;			/* the name */
+	if (run_layer(newdisk_layer, &n) != 1 || n.len == 0) {
+		return;
+	}
+	snprintf(path, sizeof(path), "/%s.HDM", n.name);
+	if (!fdd_image_start(pdrv, path)) {
+		notice(TR("The FDD Link drive could not be used.", "FDD Linkのドライブを使えませんでした。"), 1500);
+		return;
+	}
+	memset(&m, 0, sizeof(m));
+	m.name = path + 1;
+	memset(&s_img_shown, 0, sizeof(s_img_shown));
+	U.watch = img_changed;
+	run_layer(img_layer, &m);
+	U.watch = NULL;
+	fdd_image_end();			/* (stopped first if the program is ending) */
 }
 
 /* ---- screenshot ---- */
@@ -1520,10 +1681,15 @@ static int state_layer(void *ctx)
 		else {
 			st_when(s, when, sizeof(when));
 		}
-		gfx_text(&U.s, lx + P(120), ry + (rh - gfx_line_height(P(F_BODY))) / 2, when, P(F_BODY), FONT_REGULAR, s->used ? C_DIM : C_CAP, 0);
-		if (s->used && !s->bad) {
-			gfx_text(&U.s, lx + P(330), ry + (rh - gfx_line_height(P(F_BODY))) / 2, s->name, P(F_BODY), FONT_REGULAR, C_DIM,
-				 lw - P(350));
+		{
+			const int col = gfx_text_width(TR("Slot 10", "スロット 10"), P(F_BODY), FONT_REGULAR) + P(44);
+			const int wx = (col > P(120)) ? col : P(120);
+
+			gfx_text(&U.s, lx + wx, ry + (rh - gfx_line_height(P(F_BODY))) / 2, when, P(F_BODY), FONT_REGULAR, s->used ? C_DIM : C_CAP, 0);
+			if (s->used && !s->bad) {
+				gfx_text(&U.s, lx + wx + P(210), ry + (rh - gfx_line_height(P(F_BODY))) / 2, s->name, P(F_BODY), FONT_REGULAR, C_DIM,
+					 lw - wx - P(230));
+			}
 		}
 	}
 	focus_ring(lx, ly, lw, rh * ST_SLOTS, P(10), focused);
@@ -1563,7 +1729,7 @@ static int state_layer(void *ctx)
 static int state_dialog(void)
 {
 	static StateDlg d;
-	char q[64], path[MAX_PATH + 32];
+	char q[96], path[MAX_PATH + 32];
 	int i, loaded = 0;
 
 	memset(&d, 0, sizeof(d));
@@ -1593,7 +1759,7 @@ static int state_dialog(void)
 				i = st_save(&d, d.sel);
 				st_scan(&d, d.sel);
 				d.thumb_of = -1;
-				notice(i ? TR("Saved.", "保存しました。") : TR("Could not save (card full or write error).", "保存できませんでした（カードの空き不足か書き込みエラー）。"), 1200);
+				notice(i ? TR("Saved.", "保存しました。") : TR("Could not save (disk full or write error).", "保存できませんでした（空き不足か書き込みエラー）。"), 1200);
 			}
 		}
 		else if (act == ST_LOAD) {
@@ -1754,7 +1920,7 @@ static void page_disks(int x, int y, int w)
 
 static void page_system(int x, int y, int w)
 {
-	static const char *const cpus[3] = { "V30", "80286", "80286 + 386" }, *const fam[2] = { "10 MHz", "8 MHz" };
+	static const char *const cpus[3] = { "V30", "80286", "80386" }, *const fam[2] = { "10 MHz", "8 MHz" };
 	const unsigned mhz100 = (unsigned)((UINT64)g_settings.base_clock * g_settings.clock_mul / 10000u);
 	const int cw = P(430), cx = x + w - P(16) - cw;
 	const int cap = P(34);			/* the room of a note under a group */
@@ -1766,10 +1932,10 @@ static void page_system(int x, int y, int w)
 	group_begin(x, y + P(30), w, 3);
 	ry = row("CPU", NULL);
 	g_cpu_mode = segment(cx, ry + (P(ROW_H) - P(BTN_H)) / 2, cw, P(BTN_H), cpus, 3, g_cpu_mode);
-	ry = row(TR("Clock Family", "クロック系列"), NULL);
+	ry = row(TR("CPU Clock", "CPUクロック"), NULL);
 	g_settings.base_clock = segment(cx, ry + (P(ROW_H) - P(BTN_H)) / 2, cw, P(BTN_H), fam, 2, g_settings.base_clock == CLK_BASE8)
 		? CLK_BASE8 : CLK_BASE5;
-	ry = row(TR("CPU Clock", "CPUクロック"), NULL);
+	ry = row(TR("Multiplier", "倍率"), NULL);
 	for (i = 0; i < NELEMENTS(s_ladder); i++) {
 		if (s_ladder[i] <= g_settings.clock_mul) {
 			at = i;
@@ -1823,7 +1989,7 @@ static void page_system(int x, int y, int w)
 static void page_display(int x, int y, int w)
 {
 	const char *const size[2] = { TR("Fit to Screen", "画面に合わせる"), TR("Whole Multiple", "整数倍") };
-	const char *const l200[3] = { TR("Original", "そのまま"), TR("Doubled", "2倍"), TR("Interpolated", "補間") };
+	const char *const l200[3] = { TR("Standard", "標準"), TR("Doubled", "2倍"), TR("Interpolated", "補間") };
 	const char *const uisize[3] = { TR("Standard", "標準"), TR("Large", "大"), TR("Largest", "特大") };
 	static const char *const lang[2] = { "English", "日本語" };	/* each in its own language */
 	const int cw = P(430), cx = x + w - P(16) - cw;
@@ -1877,7 +2043,7 @@ static void page_sound(int x, int y, int w)
 				    TR("Symphony", "シンフォニー") };
 	static const int fx_mode[5] = { 0, 2, 3, 4, 5 };
 	const int nfx = symphony_available() ? 5 : 4;	/* Symphony needs its recordings (SYMPHONY.BNK) on the card */
-	const int cw = P(560), cx = x + w - P(16) - cw;
+	const int cw = P(760), cx = x + w - P(16) - cw;	/* each of the five choices with room for its word */
 	char v[16];
 	int ry, i, at = 0, now;
 
@@ -1934,11 +2100,11 @@ static void page_bluetooth(int x, int y, int w)
 
 static void page_tools(int x, int y, int w)
 {
-	const int bx = x + w - P(16) - P(120);
+	const int bx = x + w - P(16) - P(120), phys = fdd_phys_count() ? 1 : 0;	/* the board's drives: images of them */
 	int ry;
 
 	heading(x, y, TR("TOOLS", "ツール"));
-	group_begin(x, y + P(30), w, 2);
+	group_begin(x, y + P(30), w, 2 + phys);
 	ry = row(TR("Screenshot", "スクリーンショット"), NULL);
 	row_value(ry, x + P(210), bx - P(20), s_last_shot[0] ? s_last_shot : TR("Saved beside the disk images as a PNG", "ディスクイメージと同じ場所にPNGで保存"), s_last_shot[0] ? C_TEXT : C_CAP);
 	if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Save", "保存"), B_PLAIN)) {
@@ -1949,9 +2115,16 @@ static void page_tools(int x, int y, int w)
 	if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Open\xe2\x80\xa6", "開く\xe2\x80\xa6"), B_PLAIN)) {
 		post(A_STATE, 0);
 	}
+	if (phys) {
+		ry = row(TR("[FDD Link] Image from FDD", "[FDD Link]FDDからイメージ作成"), NULL);
+		row_value(ry, x + P(260), bx - P(20), TR("The disk in a drive as an HDM image", "ドライブのディスクをHDMイメージにする"), C_CAP);
+		if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start\xe2\x80\xa6", "開始\xe2\x80\xa6"), B_PLAIN)) {
+			post(A_FDD_IMAGE, 0);
+		}
+	}
 
-	heading(x, y + P(30) + P(ROW_H) * 2 + P(28), "USB");
-	group_begin(x, y + P(30) + P(ROW_H) * 2 + P(58), w, fdd_phys_count() ? 3 : 2);
+	heading(x, y + P(30) + P(ROW_H) * (2 + phys) + P(28), "USB");
+	group_begin(x, y + P(30) + P(ROW_H) * (2 + phys) + P(58), w, phys ? 3 : 2);
 	ry = row(TR("SD Card Reader", "SDカードリーダー"), NULL);
 	row_value(ry, x + P(260), bx - P(20), TR("The whole card as a USB disk on the PC", "カード全体をPCのUSBディスクにする"), C_CAP);
 	if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start\xe2\x80\xa6", "開始\xe2\x80\xa6"), B_PLAIN)) {
@@ -1962,8 +2135,8 @@ static void page_tools(int x, int y, int w)
 	if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start\xe2\x80\xa6", "開始\xe2\x80\xa6"), B_PLAIN)) {
 		post(A_USB_IMAGE, 0);
 	}
-	if (fdd_phys_count()) {
-		ry = row(TR("FDD Link", "FDDリンク"), NULL);
+	if (phys) {
+		ry = row(TR("FDD Link", "FDD Link"), NULL);
 		row_value(ry, x + P(260), bx - P(20), TR("The real floppy drives for an emulator on the PC", "実FDDをPCのエミュレータから使う"), C_CAP);
 		if (button(bx, ry + (P(ROW_H) - P(BTN_H)) / 2, P(120), P(BTN_H), TR("Start\xe2\x80\xa6", "開始\xe2\x80\xa6"), B_PLAIN)) {
 			post(A_FDD_LINK, 0);
@@ -2120,6 +2293,9 @@ static void do_action(int act, int arg)
 	case A_NEW_DISK:
 		new_disk();
 		break;
+	case A_FDD_IMAGE:
+		fdd_image_make();
+		break;
 	case A_CHOOSE_ROM:
 		choose_rom(arg);
 		break;
@@ -2157,7 +2333,7 @@ static void do_action(int act, int arg)
 		}
 		break;
 	case A_FDD_LINK:
-		if (confirm(TR("FDD Link?", "FDDリンクにしますか？"), TR("The machine stops and the real drives go to the PC.", "マシンを止めて、実FDDをPCにつなぎます。"), TR("Start", "開始"), 0)) {
+		if (confirm(TR("FDD Link?", "FDD Linkにしますか？"), TR("The machine stops and the real drives go to the PC.", "マシンを止めて、実FDDをPCにつなぎます。"), TR("Start", "開始"), 0)) {
 			s_result = MENU_FDD_LINK;
 		}
 		break;
@@ -2273,7 +2449,7 @@ static int reader_layer(void *ctx)
 	const int w = P(640), h = P(250);
 	int x, y;
 
-	dialog_box(w, h, (r->image == 2) ? TR("FDD Link", "FDDリンク") : r->image ? TR("Disk Image Reader Mode", "ディスクイメージリーダーモード") : TR("SD Card Reader Mode", "SDカードリーダーモード"), &x, &y);
+	dialog_box(w, h, (r->image == 2) ? TR("FDD Link", "FDD Link") : r->image ? TR("Disk Image Reader Mode", "ディスクイメージリーダーモード") : TR("SD Card Reader Mode", "SDカードリーダーモード"), &x, &y);
 	if (r->why) {
 		gfx_text(&U.s, x + P(PAD), y + P(76), why_text(r->why), P(F_BODY), FONT_REGULAR, C_DANGER, w - 2 * P(PAD));
 		if (button(x + w - P(PAD) - P(150), y + h - P(PAD) - P(BTN_H), P(150), P(BTN_H), TR("Back", "戻る"), B_PRIMARY) ||
@@ -2283,9 +2459,9 @@ static int reader_layer(void *ctx)
 		return 0;
 	}
 	if (r->image == 2) {
-		gfx_text(&U.s, x + P(PAD), y + P(76), TR("The real floppy drives are on the USB port for 98pi_fddlink on the PC.", "実FDDをUSB経由でPCの98pi_fddlinkにつないでいます。"),
+		gfx_text(&U.s, x + P(PAD), y + P(76), TR("The real floppy drives are on the USB port for the emulator on the PC.", "実FDDをUSB経由でPCのエミュレータにつないでいます。"),
 			 P(F_BODY), FONT_REGULAR, C_TEXT, w - 2 * P(PAD));
-		gfx_text(&U.s, x + P(PAD), y + P(110), TR("Quit 98pi_fddlink on the PC to go back to the machine.", "PC側で98pi_fddlinkを終了するとマシンに戻ります。"), P(F_BODY), FONT_REGULAR, C_DIM, w - 2 * P(PAD));
+		gfx_text(&U.s, x + P(PAD), y + P(110), TR("Quit the emulator on the PC to go back to the machine.", "PCのエミュレータを終了するとマシンに戻ります。"), P(F_BODY), FONT_REGULAR, C_DIM, w - 2 * P(PAD));
 	}
 	else {
 		gfx_text(&U.s, x + P(PAD), y + P(76), r->image ? TR("The files of the image are on the USB port as a disk.", "イメージの中のファイルをUSBディスクとして接続しています。") : TR("The card is on the USB port as a disk.", "カードをUSBディスクとして接続しています。"),
@@ -2367,10 +2543,11 @@ int menu_run(const MenuPlatform *p)
 	U.layer[0].foot = -1;
 	U.depth = 1;
 	U.dirty = 1;
+	U.in_menu = 1;
 	while (s_result < 0) {
 		frame();
 		if (U.quit) {
-			s_result = MENU_CLOSED;
+			s_result = U.link ? MENU_FDD_LINK : MENU_CLOSED;
 			break;
 		}
 		if (U.act) {

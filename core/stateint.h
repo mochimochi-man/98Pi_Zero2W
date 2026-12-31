@@ -56,6 +56,7 @@ void	dma_fns(const void **t);
 #define SS_VAR(c, tag, v)	ss_blk((c), (tag), (void *)&(v), sizeof(v))
 
 void	bus_state(SsCtx *c);
+void	pegc_state(SsCtx *c);
 void	events_state(SsCtx *c);
 void	cpu_state(SsCtx *c);
 void	pic_state(SsCtx *c);

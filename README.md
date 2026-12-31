@@ -63,23 +63,23 @@ Symphony uses `98Pi_Zero2W/SYMPHONY.BNK` on the SD card (included in the SD card
 
 A CD image (`.ISO` or `.CUE`) can be put in the CD-ROM drive.
 
-### Real floppy drives (98FDD pHAT)
+### Real floppy drives (FDD Link)
 
-With the 98FDD pHAT board on the 40-pin header, real drives on its 34-pin connector (up to two) work as FDD1 / FDD2.
-When the board is found, **Physical FDD1 / Physical FDD2** appear at the top of the FDD image list. Reads, writes and
+With the FDD Link board on the 40-pin header, real drives on its 34-pin connector (up to two) work as FDD1 / FDD2.
+When the board is found, **FDD Link 1 / FDD Link 2** appear at the top of the FDD image list. Reads, writes and
 formats go to the real disk.
 
 - Power the drives from a supply of their own (ground shared with the Pi).
 - For two drives, use a straight two-drive cable and set the drives' jumpers to different numbers (DS0 and DS1, ...).
-- **Tools > FDD Link** lets an emulator on a PC (Windows) use the real drives through `win/fddlink/98pi_fddlink.exe`.
-  How an emulator talks to it: `win/fddlink/PROTOCOL.md` (Japanese).
+- 98Windrose, the emulator for Windows, can use the real drives (FDD Link) over USB: when it starts using them, the
+  98Pi Zero2W stops its own machine and hands them over (nothing to do on the Pi).
 
 ---
 
 ## 2. Setting it up
 
 1. Format a microSD card as FAT32 (one partition).
-2. Unpack `98Pi_Zero2W-1.3.6-sd.zip` from [Releases](https://github.com/mochimochi-man/98Pi_Zero2W/releases) into the root of the card, as it is.
+2. Unpack `98Pi_Zero2W-1.4.0-sd.zip` from [Releases](https://github.com/mochimochi-man/98Pi_Zero2W/releases) into the root of the card, as it is.
 3. Put disk images (`.NFD` `.D88` `.HDM` `.NHD` `.HDI` and so on) in the `98Pi_Zero2W/` folder on the card.
 
 If `98Pi_Zero2W/HDD.NHD` is there, the first start uses it as the HDD.
@@ -107,7 +107,7 @@ On Linux (WSL included), with Buildroot 2026.02.3:
 ```sh
 tar xf buildroot-2026.02.3.tar.xz
 cd buildroot-2026.02.3
-make O=$HOME/98pi_out BR2_EXTERNAL=/path/to/98Pi_Zero2W_1.3.6/os 98pi_zero2w_release_defconfig
+make O=$HOME/98pi_out BR2_EXTERNAL=/path/to/98Pi_Zero2W_1.4.0/os 98pi_zero2w_release_defconfig
 make O=$HOME/98pi_out
 ```
 
@@ -137,7 +137,7 @@ BIOS, is the **MIT licence**.
 
 The SD card set, however, contains Linux and other software under their own
 licences, the GPL among them. Their source code is in
-`98Pi_Zero2W-1.3.6-os-sources.zip` in [Releases](https://github.com/mochimochi-man/98Pi_Zero2W/releases).
+`98Pi_Zero2W-1.4.0-os-sources.zip` in [Releases](https://github.com/mochimochi-man/98Pi_Zero2W/releases).
 See **[LICENSE.md](LICENSE.md)** (English, the authoritative version) or
 **[LICENSE.jp.md](LICENSE.jp.md)** (Japanese) for the details.
 
